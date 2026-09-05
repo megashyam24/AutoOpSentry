@@ -31,3 +31,27 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Environment variables / secrets
+.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Java / Maven
+backend/target/
+
+# IDE
+.vscode/
+.idea/
+
+# .gitignore (new file, at repo root)
+ai-engine/.env
+ai-engine/**/__pycache__/
+ai-engine/venv/
+*.pyc
+.DS_Store
