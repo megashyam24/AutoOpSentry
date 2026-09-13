@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>AutoOps Sentinel - AI Job Finder</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+    <link
+        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet"
+    >
+
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+
+    <header class="topbar">
+
+        <div class="brand">
+            <span class="brand-mark"></span>
+            <span class="brand-name">AutoOps Sentinel</span>
+        </div>
+
+        <div class="status-pill">
+            <span class="status-dot"></span>
+            <span>AI JOB FINDER</span>
+        </div>
+
+    </header>
+
+
+    <main class="container">
+
+        <section class="card">
+
+            <div class="eyebrow">
+                AUTOMATION
+            </div>
+
+            <h1>AI Job Finder</h1>
+
+            <p class="subtitle">
+                Upload your resume and send it to the AI-powered job
+                discovery workflow.
+            </p>
+
+
+            <div class="upload-area">
+
+                <input
+                    type="file"
+                    id="resume"
+                    accept=".pdf"
+                >
+
+                <label for="resume">
+
+                    <span class="upload-icon">＋</span>
+
+                    <span id="file-name">
+                        Choose your resume
+                    </span>
+
+                    <small>
+                        PDF only
+                    </small>
+
+                </label>
+
+            </div>
+
+
+            <button id="findJobs">
+                Find Jobs
+            </button>
+
+
+            <div id="status"></div>
+
+
+            <div class="pipeline">
+
+                <div class="pipeline-title">
+                    SENTINEL MONITORING
+                </div>
+
+                <div class="pipeline-item">
+                    <span class="step-dot"></span>
+                    <span>Resume sent to n8n</span>
+                </div>
+
+                <div class="pipeline-item">
+                    <span class="step-dot"></span>
+                    <span>Workflow execution monitored</span>
+                </div>
+
+                <div class="pipeline-item">
+                    <span class="step-dot"></span>
+                    <span>AI failure analysis enabled</span>
+                </div>
+
+                <div class="pipeline-item">
+                    <span class="step-dot"></span>
+                    <span>Gmail alert on failure</span>
+                </div>
+
+            </div>
+
+        </section>
+
+    </main>
+
+
+    <script src="app.js"></script>
+
+</body>
+</html>
