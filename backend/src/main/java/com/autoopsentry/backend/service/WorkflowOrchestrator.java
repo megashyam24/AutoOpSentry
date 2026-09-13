@@ -19,58 +19,42 @@ public class WorkflowOrchestrator {
 
     public void handleWorkflowFailure(WorkflowFailureEvent event) {
 
-        System.out.println("========================================");
-        System.out.println("AUTOOPS SENTINEL - ORCHESTRATION STARTED");
-        System.out.println("========================================");
-
+        System.out.println("AutoOps Sentinel: Orchestration started");
         System.out.println("Workflow     : " + event.getWorkflow());
         System.out.println("Execution ID : " + event.getExecutionId());
         System.out.println("Failed Node  : " + event.getNode());
         System.out.println("Error        : " + event.getError());
 
-        System.out.println("----------------------------------------");
-        System.out.println("Step 1: Workflow failure received");
-        System.out.println("Step 2: Sending failure to AI Engine");
-        System.out.println("----------------------------------------");
-
         try {
+
+            System.out.println("Step 1: Failure received successfully");
+
+            System.out.println("Step 2: Sending failure to AI Engine");
 
             String aiResponse =
                     aiAnalysisService.analyzeFailure(event);
 
-            System.out.println("----------------------------------------");
-            System.out.println("STEP 3: AI ANALYSIS COMPLETED");
-            System.out.println("----------------------------------------");
+            System.out.println("Step 3: AI analysis completed successfully");
+            System.out.println("AI Response: " + aiResponse);
 
-            System.out.println("AI Response:");
-            System.out.println(aiResponse);
+            System.out.println("Step 4: Sending AI result to n8n");
 
-            System.out.println("----------------------------------------");
-            System.out.println("STEP 4: Sending AI result to n8n");
-            System.out.println("----------------------------------------");
+            n8nCallbackService.sendAiResult(event, aiResponse);
 
-            n8nCallbackService.sendAiResult(aiResponse);
+            System.out.println("Step 5: AI result sent to n8n successfully");
 
-            System.out.println("AI RESULT SENT TO N8N");
-
-            System.out.println("----------------------------------------");
-            System.out.println("ORCHESTRATION STEP COMPLETED");
-            System.out.println("========================================");
+            System.out.println("AutoOps Sentinel: Orchestration completed successfully");
 
         } catch (Exception e) {
 
-            System.err.println("----------------------------------------");
-            System.err.println("AI ANALYSIS / CALLBACK FAILED");
-            System.err.println("----------------------------------------");
-
             System.err.println(
-                    "Unable to process workflow failure for execution: "
+                    "AutoOps Sentinel: Orchestration failed for execution "
                             + event.getExecutionId()
             );
 
-            e.printStackTrace();
+            System.err.println("Failure reason: " + e.getMessage());
 
-            System.err.println("========================================");
+            e.printStackTrace();
         }
     }
 }
