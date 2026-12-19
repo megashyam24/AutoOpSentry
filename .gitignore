@@ -55,3 +55,10 @@ ai-engine/**/__pycache__/
 ai-engine/venv/
 *.pyc
 .DS_Store
+# AutoOps Sentinel v2
+backend/data/
+*.sqlite
+.pytest_cache/
+# n8n exports and generated builds contain personal data (emails, credential ids)
+n8n/export.json
+n8n/build/

@@ -1,86 +1,87 @@
 package com.autoopsentry.backend.service;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
-import com.autoopsentry.backend.model.WorkflowFailureEvent;
 
-import java.time.Duration;
+import com.autoopsentry.backend.config.SentinelProperties;
+import com.autoopsentry.backend.domain.Incident;
+import com.autoopsentry.backend.model.AiAnalysis;
 
+import tools.jackson.databind.json.JsonMapper;
+
+/** Sends the diagnosis and the recovery decision back to n8n, which alerts or retries. */
 @Service
 public class N8nCallbackService {
 
+    private static final Logger log = LoggerFactory.getLogger(N8nCallbackService.class);
+
     private final RestClient restClient;
+    private final JsonMapper jsonMapper;
+    private final SentinelProperties properties;
 
-    public N8nCallbackService() {
-
-        this.restClient = RestClient
-                .builder()
-                .requestFactory(
-                        new org.springframework.http.client.SimpleClientHttpRequestFactory() {{
-                            setConnectTimeout(Duration.ofSeconds(10));
-                            setReadTimeout(Duration.ofSeconds(10));
-                        }}
-                )
-                .build();
+    public N8nCallbackService(@Qualifier("n8nRestClient") RestClient restClient,
+                              JsonMapper jsonMapper,
+                              SentinelProperties properties) {
+        this.restClient = restClient;
+        this.jsonMapper = jsonMapper;
+        this.properties = properties;
     }
 
-public void sendAiResult(WorkflowFailureEvent event, String aiResult) {
-
-    System.out.println("========================================");
-    System.out.println("CALLING N8N CALLBACK");
-    System.out.println("========================================");
-
-    try {
-
-        String payload = """
-                {
-                  "workflow": "%s",
-                  "executionId": "%s",
-                  "node": "%s",
-                  "error": "%s",
-                  "aiResult": %s
-                }
-                """.formatted(
-                escapeJson(event.getWorkflow()),
-                escapeJson(event.getExecutionId()),
-                escapeJson(event.getNode()),
-                escapeJson(event.getError()),
-                aiResult
-        );
-
-        String response = restClient.post()
-                .uri("http://localhost:5678/webhook/autoops-ai-result")
+    /** @throws RuntimeException if n8n cannot be reached or answers with an error */
+    public void send(Incident incident) {
+        String payload = jsonMapper.writeValueAsString(buildPayload(incident));
+        restClient.post()
+                .uri(properties.n8n().callbackUrl())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)
                 .retrieve()
-                .body(String.class);
-
-        System.out.println("N8N RESPONSE:");
-        System.out.println(response);
-        System.out.println("N8N CALLBACK COMPLETED");
-
-    } catch (Exception e) {
-
-        System.err.println("========================================");
-        System.err.println("N8N CALLBACK FAILED");
-        System.err.println("========================================");
-
-        e.printStackTrace();
-
-        System.err.println("========================================");
-    }
-}
-
-private String escapeJson(String value) {
-    if (value == null) {
-        return "";
+                .toBodilessEntity();
+        log.info("n8n notified: incident {} -> {}", incident.getId(), incident.getAction());
     }
 
-    return value
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r");
-}
+    Map<String, Object> buildPayload(Incident incident) {
+        AiAnalysis analysis = incident.analysis();
+        String incidentUrl = properties.publicBaseUrl() + "/api/incidents/" + incident.getId();
+
+        Map<String, Object> analysisJson = new LinkedHashMap<>();
+        if (analysis != null) {
+            analysisJson.put("rootCause", analysis.rootCause());
+            analysisJson.put("severity", analysis.severity());
+            analysisJson.put("category", analysis.category());
+            analysisJson.put("recommendation", analysis.recommendation());
+            analysisJson.put("recoverable", analysis.recoverable());
+            analysisJson.put("confidence", analysis.confidence());
+            analysisJson.put("source", analysis.source());
+        }
+
+        Map<String, Object> aiResult = new LinkedHashMap<>();
+        aiResult.put("workflow", incident.getWorkflow());
+        aiResult.put("executionId", incident.getExecutionId());
+        aiResult.put("analysis", analysisJson);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("incidentId", incident.getId());
+        payload.put("workflow", incident.getWorkflow());
+        payload.put("workflowId", incident.getWorkflowId());
+        payload.put("executionId", incident.getExecutionId());
+        payload.put("node", incident.getNode());
+        payload.put("error", incident.getError());
+        payload.put("executionUrl", incident.getExecutionUrl());
+        payload.put("action", incident.getAction());
+        payload.put("decisionReason", incident.getDecisionReason());
+        payload.put("analysis", analysisJson);
+        payload.put("incidentUrl", incidentUrl);
+        // After a retry, n8n posts {"success": true|false, "note": "..."} here to close the loop.
+        payload.put("recoveryCallbackUrl", incidentUrl + "/recovery-result");
+        // Same shape v1 sent, so existing expressions like {{$json.body.aiResult.analysis.severity}} keep working.
+        payload.put("aiResult", aiResult);
+        return payload;
+    }
 }

@@ -9,3 +9,166 @@ The goal is simple: **keep automation running with minimal human intervention.**
 **Monitor → Detect → Diagnose → Notify → Recover → Verify**
 
 AutoOpsentry doesn't just report failures — it acts as a **self-healing layer** around automated workflows, while escalating issues that require human intervention.
+
+---
+
+## Architecture
+
+```
+ n8n workflow fails
+   │  Error Trigger workflow → POST /api/events/workflow-failed
+   ▼
+ Backend (Spring Boot, :8080) ── validates, answers 202 once the event is on Kafka (503 if Kafka is down)
+   │  topic: workflow-failed  (bad records → workflow-failed.DLT)
+   ▼
+ Kafka consumer → WorkflowOrchestrator
+   1. Detect    record an incident (duplicates of an execution are ignored)
+   2. Diagnose  AI engine (Flask + Gemini, :5000), falls back to built-in rules if it is unreachable
+   3. Decide    RecoveryPolicy → RETRY or ESCALATE
+   4. Notify    POST to n8n webhook autoops-ai-result
+   ▼
+ n8n: retries the execution or alerts a person
+   5. Verify    n8n posts the retry outcome to recoveryCallbackUrl → RECOVERED / ESCALATED
+
+ Dashboard (:3000, or open frontend/dashboard.html) reads /api/incidents
+```
+
+### When does Sentinel auto-retry?
+
+Only when **every** guard passes; otherwise a person is alerted:
+
+| Guard | Why |
+|---|---|
+| Category is transient (network, timeout, rate limit, provider 5xx) | Bad credentials, missing permissions, invalid data and code bugs fail the same way again, even if the AI thinks otherwise |
+| Analysis says it is recoverable | |
+| Severity is not `CRITICAL` | Critical failures always get a person |
+| Confidence ≥ `sentinel.recovery.min-confidence` (0.7) | |
+| Fewer than `max-retries-per-window` (3) retries for this workflow + node in the last `window` (1h) | Prevents endless retry loops |
+
+### Incident lifecycle
+
+`RECEIVED → ANALYZING → RETRY_REQUESTED | ESCALATED | NOTIFY_FAILED → RECOVERED | RESOLVED`
+
+`NOTIFY_FAILED` means n8n could not be reached; use **Re-run analysis** in the dashboard (or `POST /api/incidents/{id}/reprocess`) once it is back.
+
+---
+
+## Running it
+
+### Everything in Docker
+
+```bash
+cp ai-engine/.env.example ai-engine/.env      # add GEMINI_API_KEY
+docker compose up --build                     # Kafka, AI engine, backend, dashboard
+docker compose --profile n8n up --build       # ...plus a fresh n8n container
+```
+
+- Dashboard: http://localhost:3000/dashboard.html
+- Backend: http://localhost:8080 (health: `/actuator/health`)
+- AI engine: http://localhost:5000/health
+
+By default the backend calls back an n8n running on your machine (`host.docker.internal:5678`). If you use the `n8n` profile, set `N8N_CALLBACK_URL=http://n8n:5678/webhook/autoops-ai-result` in a root `.env`.
+
+### Locally (development)
+
+```bash
+docker compose up kafka                        # or any Kafka on localhost:9092
+
+cd ai-engine && pip install -r requirements.txt && python app.py
+cd backend && ./mvnw spring-boot:run
+# open frontend/dashboard.html in a browser
+```
+
+Without `GEMINI_API_KEY` everything still works: the AI engine answers 503 and the backend classifies failures with its built-in rules (shown as "Built-in rules" in the dashboard).
+
+### Tests
+
+```bash
+cd backend && ./mvnw test                                   # 31 tests
+cd ai-engine && pip install -r requirements-dev.txt && pytest
+```
+
+---
+
+## Configuration
+
+Backend settings live in [`backend/src/main/resources/application.properties`](backend/src/main/resources/application.properties); each can be overridden by an environment variable:
+
+| Property | Env var | Default |
+|---|---|---|
+| `sentinel.ai-engine.base-url` | `SENTINEL_AI_ENGINE_BASE_URL` | `http://localhost:5000` |
+| `sentinel.n8n.callback-url` | `SENTINEL_N8N_CALLBACK_URL` | `http://localhost:5678/webhook/autoops-ai-result` |
+| `sentinel.public-base-url` | `SENTINEL_PUBLIC_BASE_URL` | `http://localhost:8080` (how n8n reaches the backend) |
+| `sentinel.recovery.min-confidence` | `SENTINEL_RECOVERY_MIN_CONFIDENCE` | `0.7` |
+| `sentinel.recovery.max-retries-per-window` | `SENTINEL_RECOVERY_MAX_RETRIES_PER_WINDOW` | `3` |
+| `sentinel.recovery.window` | `SENTINEL_RECOVERY_WINDOW` | `1h` |
+| `spring.kafka.bootstrap-servers` | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | H2 file in `backend/data/` (PostgreSQL driver included) |
+
+AI engine: `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.6-flash`), `PORT`, `LOG_LEVEL`.
+
+---
+
+## n8n integration
+
+### 1. Report failures (Error Trigger workflow)
+
+Add an **Error Trigger** → **HTTP Request** workflow and set it as the error workflow of the workflows you want watched. HTTP Request: `POST http://localhost:8080/api/events/workflow-failed`, JSON body:
+
+```json
+{
+  "workflow":     "{{ $json.workflow.name }}",
+  "workflowId":   "{{ $json.workflow.id }}",
+  "executionId":  "{{ $json.execution.id }}",
+  "node":         "{{ $json.execution.lastNodeExecuted }}",
+  "error":        "{{ $json.execution.error.message }}",
+  "executionUrl": "{{ $json.execution.url }}"
+}
+```
+
+Only `workflow` and `error` are required; failures inside a trigger node arrive without an execution id.
+
+### 2. Act on the decision (webhook `autoops-ai-result`)
+
+The backend POSTs:
+
+```json
+{
+  "incidentId": 12,
+  "workflow": "AI Job Finder", "workflowId": "abc", "executionId": "345",
+  "node": "Gmail", "error": "429 Too Many Requests", "executionUrl": "...",
+  "action": "RETRY",
+  "decisionReason": "Transient rate limit failure (confidence 0.92); retry 1 of 3 in this window",
+  "analysis": {
+    "rootCause": "...", "severity": "MEDIUM", "category": "RATE_LIMIT",
+    "recommendation": "...", "recoverable": true, "confidence": 0.92, "source": "AI"
+  },
+  "incidentUrl": "http://localhost:8080/api/incidents/12",
+  "recoveryCallbackUrl": "http://localhost:8080/api/incidents/12/recovery-result",
+  "aiResult": { "workflow": "...", "executionId": "...", "analysis": { "...": "same as above" } }
+}
+```
+
+`aiResult` keeps the v1 shape, so existing expressions such as `{{ $json.body.aiResult.analysis.severity }}` keep working.
+
+Branch on `{{ $json.body.action }}`:
+- **ESCALATE** → send the alert (Gmail, Slack…) with root cause and recommendation.
+- **RETRY** → re-run the work (retry the execution through the n8n API if your version supports it, or call the failed workflow again with an Execute Workflow node), then report the outcome:
+  `POST {{ $json.body.recoveryCallbackUrl }}` with `{"success": true}` or `{"success": false, "note": "..."}`.
+  A failed retry turns the incident into `ESCALATED`, so alert a person in that branch too.
+
+---
+
+## REST API
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/events/workflow-failed` | Report a failure (n8n) |
+| GET | `/api/incidents?status=&severity=&workflow=&open=&page=&size=` | List incidents, newest first |
+| GET | `/api/incidents/stats` | Counts by status, severity, analysis source |
+| GET | `/api/incidents/{id}` | One incident |
+| POST | `/api/incidents/{id}/recovery-result` | `{"success": bool, "note": "..."}` from n8n after a retry |
+| POST | `/api/incidents/{id}/resolve` | `{"note": "..."}`: close it manually |
+| POST | `/api/incidents/{id}/reprocess` | Re-run analysis and notification |
+
+Errors use RFC 9457 problem JSON (`400` invalid input, `404` unknown incident, `409` incident already closed, `503` Kafka unavailable).
