@@ -1,0 +1,92 @@
+# AutoOps Sentinel: full stack.
+#
+#   docker compose up --build                  # Kafka, AI engine, backend, dashboard
+#   docker compose --profile n8n up --build    # ...plus a fresh n8n in Docker
+#
+# By default the backend calls back an n8n running on your machine (host.docker.internal:5678).
+# With the n8n profile, set N8N_CALLBACK_URL=http://n8n:5678/webhook/autoops-ai-result in .env.
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: sentinel-kafka
+    ports:
+      - "9092:9092"   # for apps running on the host (e.g. the backend started from the IDE)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: HOST://:9092,DOCKER://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,DOCKER://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,DOCKER:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+  ai-engine:
+    build: ./ai-engine
+    container_name: sentinel-ai-engine
+    # GEMINI_API_KEY / GEMINI_MODEL come from ai-engine/.env. Without a key the
+    # engine answers 503 and the backend uses its rule-based analysis instead.
+    env_file:
+      - path: ./ai-engine/.env
+        required: false
+    ports:
+      - "5000:5000"
+
+  backend:
+    build: ./backend
+    container_name: sentinel-backend
+    depends_on:
+      kafka:
+        condition: service_healthy
+      ai-engine:
+        condition: service_started
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SENTINEL_AI_ENGINE_BASE_URL: http://ai-engine:5000
+      SENTINEL_N8N_CALLBACK_URL: ${N8N_CALLBACK_URL:-http://host.docker.internal:5678/webhook/autoops-ai-result}
+      # How n8n reaches the backend (put in callbacks it receives)
+      SENTINEL_PUBLIC_BASE_URL: ${SENTINEL_PUBLIC_BASE_URL:-http://host.docker.internal:8080}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8080:8080"
+    volumes:
+      - backend-data:/app/data
+
+  dashboard:
+    image: nginx:1.29-alpine
+    container_name: sentinel-dashboard
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "3000:80"
+
+  n8n:
+    profiles: ["n8n"]
+    image: n8nio/n8n:latest
+    container_name: sentinel-n8n
+    environment:
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      N8N_SECURE_COOKIE: "false"
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n-data:/home/node/.n8n
+
+volumes:
+  kafka-data:
+  backend-data:
+  n8n-data:

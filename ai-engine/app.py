@@ -1,62 +1,72 @@
-from flask import Flask, request, jsonify
+import logging
+import os
 
-from services.ai_service import analyze_workflow_failure
+from dotenv import load_dotenv
+from flask import Flask, jsonify, request
 
+load_dotenv()
+
+from services import ai_service  # noqa: E402  (needs the environment loaded first)
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("ai-engine")
+
+REQUIRED_FIELDS = ("workflow", "error")
 
 app = Flask(__name__)
 
 
-@app.route("/analyze", methods=["POST"])
+@app.get("/health")
+def health():
+    return jsonify({
+        "status": "UP",
+        "aiConfigured": ai_service.is_configured(),
+        "model": ai_service.model_name(),
+    })
+
+
+@app.post("/analyze")
 def analyze():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
-    data = request.get_json()
+    for field in REQUIRED_FIELDS:
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return jsonify({"error": f"Missing field: {field}"}), 400
 
-    if not data:
-        return jsonify({
-            "error": "Request body is required"
-        }), 400
-
-    required_fields = [
-        "workflow",
-        "executionId",
-        "node",
-        "error"
-    ]
-
-    for field in required_fields:
-
-        if field not in data:
-            return jsonify({
-                "error": f"Missing field: {field}"
-            }), 400
+    workflow = data["workflow"]
+    execution_id = str(data.get("executionId") or "unknown")
+    node = str(data.get("node") or "unknown")
+    workflow_id = data.get("workflowId")
 
     try:
-
-        result = analyze_workflow_failure(
-            data["workflow"],
-            data["executionId"],
-            data["node"],
-            data["error"]
+        analysis = ai_service.analyze_workflow_failure(
+            workflow, execution_id, node, data["error"], workflow_id
         )
+    except ai_service.AiNotConfigured as e:
+        log.warning("Analysis requested but AI is not configured: %s", e)
+        return jsonify({"error": "AI is not configured", "details": str(e)}), 503
+    except ai_service.AiUnavailable as e:
+        log.error("AI analysis failed for execution %s: %s", execution_id, e)
+        return jsonify({"error": "AI analysis failed", "details": str(e)}), 502
 
-        return jsonify({
-            "workflow": data["workflow"],
-            "executionId": data["executionId"],
-            "analysis": result
-        })
-
-    except Exception as e:
-
-        return jsonify({
-            "error": "AI analysis failed",
-            "details": str(e)
-        }), 500
+    log.info("Execution %s: %s / %s (confidence %.2f)", execution_id,
+             analysis["severity"], analysis["category"], analysis["confidence"])
+    return jsonify({
+        "workflow": workflow,
+        "executionId": execution_id,
+        "analysis": analysis,
+    })
 
 
 if __name__ == "__main__":
-
     app.run(
         host="0.0.0.0",
-        port=5000,
-        debug=True
+        port=int(os.getenv("PORT", "5000")),
+        debug=os.getenv("FLASK_DEBUG", "false").lower() == "true",
     )

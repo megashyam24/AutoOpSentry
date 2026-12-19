@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>AutoOps Sentinel - Incidents</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet"
+    >
+
+    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="dashboard.css">
+</head>
+
+<body>
+
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-mark"></span>
+            <span class="brand-name">AutoOps Sentinel</span>
+            <nav class="nav">
+                <a href="dashboard.html" class="active">Incidents</a>
+                <a href="index.html">Job Finder</a>
+            </nav>
+        </div>
+
+        <div class="status-pill" id="backend-pill" title="Backend connection">
+            <span class="status-dot" id="backend-dot"></span>
+            <span id="backend-label">CONNECTING</span>
+        </div>
+    </header>
+
+    <main class="dash">
+
+        <section class="dash-head">
+            <div>
+                <div class="eyebrow">OPERATIONS</div>
+                <h1>Incidents</h1>
+                <p class="subtitle">Failed n8n executions, their diagnosis, and what Sentinel did about them.</p>
+            </div>
+            <div class="refresh">
+                <span id="updated">-</span>
+                <button class="ghost" id="refresh-btn" type="button">Refresh</button>
+            </div>
+        </section>
+
+        <section class="stats" id="stats" aria-label="Summary">
+            <div class="stat"><span class="stat-label">Open</span><span class="stat-value" data-stat="open">-</span></div>
+            <div class="stat"><span class="stat-label">Last 24h</span><span class="stat-value" data-stat="last24h">-</span></div>
+            <div class="stat"><span class="stat-label">Awaiting retry</span><span class="stat-value" data-stat="RETRY_REQUESTED">-</span></div>
+            <div class="stat"><span class="stat-label">Auto-recovered</span><span class="stat-value ok" data-stat="RECOVERED">-</span></div>
+            <div class="stat"><span class="stat-label">Escalated</span><span class="stat-value warn" data-stat="ESCALATED">-</span></div>
+            <div class="stat"><span class="stat-label">Notify failed</span><span class="stat-value bad" data-stat="NOTIFY_FAILED">-</span></div>
+        </section>
+
+        <section class="filters" aria-label="Filters">
+            <input type="search" id="f-workflow" placeholder="Search workflow…" autocomplete="off">
+            <select id="f-status" aria-label="Status">
+                <option value="">All statuses</option>
+                <option value="open">Open only</option>
+                <option value="RETRY_REQUESTED">Retry requested</option>
+                <option value="ESCALATED">Escalated</option>
+                <option value="NOTIFY_FAILED">Notify failed</option>
+                <option value="ANALYZING">Analyzing</option>
+                <option value="RECOVERED">Recovered</option>
+                <option value="RESOLVED">Resolved</option>
+            </select>
+            <select id="f-severity" aria-label="Severity">
+                <option value="">All severities</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
+            </select>
+        </section>
+
+        <section class="table-wrap">
+            <table class="incidents">
+                <thead>
+                    <tr>
+                        <th>Received</th>
+                        <th>Workflow / node</th>
+                        <th>Severity</th>
+                        <th>Category</th>
+                        <th>Decision</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody id="rows"></tbody>
+            </table>
+            <div class="empty" id="empty" hidden>No incidents match. When an n8n workflow fails, it shows up here.</div>
+            <div class="pager">
+                <button class="ghost" id="prev" type="button">← Newer</button>
+                <span id="page-info"></span>
+                <button class="ghost" id="next" type="button">Older →</button>
+            </div>
+        </section>
+
+    </main>
+
+    <aside class="drawer" id="drawer" aria-hidden="true">
+        <div class="drawer-panel" role="dialog" aria-labelledby="d-title">
+            <button class="close" id="drawer-close" type="button" aria-label="Close">×</button>
+            <div class="eyebrow" id="d-id"></div>
+            <h2 id="d-title"></h2>
+            <div class="badges" id="d-badges"></div>
+
+            <dl class="facts">
+                <dt>Root cause</dt><dd id="d-cause"></dd>
+                <dt>Recommendation</dt><dd id="d-recommendation"></dd>
+                <dt>Decision</dt><dd id="d-decision"></dd>
+                <dt>Analysis</dt><dd id="d-analysis"></dd>
+                <dt>Execution</dt><dd id="d-execution"></dd>
+                <dt>Timeline</dt><dd id="d-timeline"></dd>
+                <dt id="d-note-label">Note</dt><dd id="d-note"></dd>
+            </dl>
+
+            <div class="pipeline-title">ERROR</div>
+            <pre class="error-box" id="d-error"></pre>
+
+            <div class="drawer-actions" id="d-actions">
+                <textarea id="d-note-input" rows="2" placeholder="Resolution note (optional)"></textarea>
+                <div class="action-row">
+                    <button type="button" id="d-resolve">Mark resolved</button>
+                    <button type="button" class="ghost" id="d-reprocess">Re-run analysis</button>
+                </div>
+            </div>
+            <div id="d-message" class="drawer-message"></div>
+        </div>
+    </aside>
+
+    <script src="dashboard.js"></script>
+</body>
+</html>

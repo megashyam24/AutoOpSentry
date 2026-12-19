@@ -1,0 +1,223 @@
+package com.autoopsentry.backend;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import com.autoopsentry.backend.domain.Incident;
+import com.autoopsentry.backend.model.AiAnalysis;
+import com.autoopsentry.backend.model.AnalysisSource;
+import com.autoopsentry.backend.model.FailureCategory;
+import com.autoopsentry.backend.model.IncidentStatus;
+import com.autoopsentry.backend.model.RecoveryAction;
+import com.autoopsentry.backend.model.Severity;
+import com.autoopsentry.backend.model.WorkflowFailureEvent;
+import com.autoopsentry.backend.repository.IncidentRepository;
+import com.autoopsentry.backend.service.AiAnalysisService;
+import com.autoopsentry.backend.service.EventPublishException;
+import com.autoopsentry.backend.service.KafkaProducerService;
+import com.autoopsentry.backend.service.N8nCallbackService;
+import com.autoopsentry.backend.service.WorkflowOrchestrator;
+
+/**
+ * Runs the real orchestrator, policy, persistence and REST layer against an in-memory database.
+ * Only the external systems (Kafka, AI engine, n8n) are replaced.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class IncidentFlowIntegrationTest {
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    WorkflowOrchestrator orchestrator;
+
+    @Autowired
+    IncidentRepository repository;
+
+    @MockitoBean
+    KafkaProducerService producer;
+
+    @MockitoBean
+    AiAnalysisService aiAnalysis;
+
+    @MockitoBean
+    N8nCallbackService n8n;
+
+    private static final AiAnalysis TRANSIENT = new AiAnalysis(
+            "Upstream timed out", Severity.MEDIUM, FailureCategory.TIMEOUT, "Retry", true, 0.9, AnalysisSource.AI);
+
+    private static final AiAnalysis BAD_CREDENTIALS = new AiAnalysis(
+            "Token expired", Severity.HIGH, FailureCategory.AUTHENTICATION, "Reconnect", false, 0.95, AnalysisSource.AI);
+
+    @BeforeEach
+    void clean() {
+        repository.deleteAll();
+    }
+
+    @Test
+    void webhookPublishesValidEventAndRejectsInvalidOne() throws Exception {
+        mvc.perform(post("/api/events/workflow-failed")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"workflow":"Job Finder","executionId":"42","node":"Gmail","error":"boom","extra":"ignored"}
+                                """))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.executionId").value("42"));
+        verify(producer).publish(any());
+
+        mvc.perform(post("/api/events/workflow-failed")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"executionId\":\"43\"}"))
+                .andExpect(status().isBadRequest());
+        verify(producer, times(1)).publish(any());
+    }
+
+    @Test
+    void webhookAnswers503WhenKafkaIsDown() throws Exception {
+        doThrow(new EventPublishException("down", null)).when(producer).publish(any());
+
+        mvc.perform(post("/api/events/workflow-failed")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workflow\":\"wf\",\"error\":\"boom\"}"))
+                .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void transientFailureIsRetriedAndRecoveryClosesIt() throws Exception {
+        when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT);
+
+        orchestrator.handleWorkflowFailure(event("exec-1", "ETIMEDOUT"));
+
+        Incident incident = repository.findByExecutionId("exec-1").orElseThrow();
+        assertThat(incident.getStatus()).isEqualTo(IncidentStatus.RETRY_REQUESTED);
+        assertThat(incident.getAction()).isEqualTo(RecoveryAction.RETRY);
+        verify(n8n).send(any());
+
+        mvc.perform(post("/api/incidents/{id}/recovery-result", incident.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"success\":true,\"note\":\"second run passed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RECOVERED"))
+                .andExpect(jsonPath("$.resolutionNote").value("second run passed"));
+
+        // A closed incident cannot be reopened by a late callback
+        mvc.perform(post("/api/incidents/{id}/recovery-result", incident.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"success\":false}"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void nonRecoverableFailureIsEscalated() {
+        when(aiAnalysis.analyze(any())).thenReturn(BAD_CREDENTIALS);
+
+        orchestrator.handleWorkflowFailure(event("exec-2", "401"));
+
+        Incident incident = repository.findByExecutionId("exec-2").orElseThrow();
+        assertThat(incident.getStatus()).isEqualTo(IncidentStatus.ESCALATED);
+        assertThat(incident.getSeverity()).isEqualTo(Severity.HIGH);
+    }
+
+    @Test
+    void duplicateDeliveryIsProcessedOnce() {
+        when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT);
+
+        orchestrator.handleWorkflowFailure(event("exec-3", "timeout"));
+        orchestrator.handleWorkflowFailure(event("exec-3", "timeout"));
+
+        assertThat(repository.count()).isEqualTo(1);
+        verify(n8n, times(1)).send(any());
+    }
+
+    @Test
+    void retryBudgetStopsRetryLoops() {
+        when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT);
+
+        for (int i = 1; i <= 4; i++) {
+            orchestrator.handleWorkflowFailure(event("loop-" + i, "timeout"));
+        }
+
+        assertThat(repository.findByExecutionId("loop-3").orElseThrow().getAction()).isEqualTo(RecoveryAction.RETRY);
+        Incident fourth = repository.findByExecutionId("loop-4").orElseThrow();
+        assertThat(fourth.getAction()).isEqualTo(RecoveryAction.ESCALATE);
+        assertThat(fourth.getDecisionReason()).contains("Retry budget");
+    }
+
+    @Test
+    void unreachableN8nIsRecordedAndCanBeReprocessed() throws Exception {
+        when(aiAnalysis.analyze(any())).thenReturn(BAD_CREDENTIALS);
+        doThrow(new IllegalArgumentException("Connection refused")).when(n8n).send(any());
+
+        orchestrator.handleWorkflowFailure(event("exec-4", "401"));
+
+        Incident incident = repository.findByExecutionId("exec-4").orElseThrow();
+        assertThat(incident.getStatus()).isEqualTo(IncidentStatus.NOTIFY_FAILED);
+        assertThat(incident.getNotifyError()).contains("Connection refused");
+
+        org.mockito.Mockito.reset(n8n);
+        mvc.perform(post("/api/incidents/{id}/reprocess", incident.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ESCALATED"))
+                .andExpect(jsonPath("$.notifyError").doesNotExist());
+    }
+
+    @Test
+    void listsFiltersAndCounts() throws Exception {
+        when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT, BAD_CREDENTIALS);
+        orchestrator.handleWorkflowFailure(event("a", "timeout"));
+        orchestrator.handleWorkflowFailure(event("b", "401"));
+        long escalatedId = repository.findByExecutionId("b").orElseThrow().getId();
+
+        mvc.perform(get("/api/incidents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].executionId").value("b"));
+
+        mvc.perform(get("/api/incidents").param("status", "ESCALATED"))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].category").value("AUTHENTICATION"));
+
+        mvc.perform(post("/api/incidents/{id}/resolve", escalatedId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"note\":\"rotated token\"}"))
+                .andExpect(jsonPath("$.status").value("RESOLVED"));
+
+        mvc.perform(get("/api/incidents").param("open", "true"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        mvc.perform(get("/api/incidents/stats"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.open").value(1))
+                .andExpect(jsonPath("$.byStatus.RESOLVED").value(1))
+                .andExpect(jsonPath("$.bySeverity.MEDIUM").value(1));
+
+        mvc.perform(get("/api/incidents/{id}", 999_999))
+                .andExpect(status().isNotFound());
+    }
+
+    private static WorkflowFailureEvent event(String executionId, String error) {
+        return new WorkflowFailureEvent("Job Finder", "wf-1", executionId, "HTTP Request", error, null, null)
+                .normalized();
+    }
+}

@@ -1,0 +1,83 @@
+package com.autoopsentry.backend.controller;
+
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.autoopsentry.backend.domain.Incident;
+import com.autoopsentry.backend.model.IncidentStatus;
+import com.autoopsentry.backend.model.Severity;
+import com.autoopsentry.backend.service.IncidentService;
+import com.autoopsentry.backend.service.WorkflowOrchestrator;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+@RestController
+@RequestMapping("/api/incidents")
+public class IncidentController {
+
+    public record RecoveryResultRequest(@NotNull Boolean success, @Size(max = 4000) String note) {
+    }
+
+    public record ResolveRequest(@Size(max = 4000) String note) {
+    }
+
+    private final IncidentService incidents;
+    private final WorkflowOrchestrator orchestrator;
+
+    public IncidentController(IncidentService incidents, WorkflowOrchestrator orchestrator) {
+        this.incidents = incidents;
+        this.orchestrator = orchestrator;
+    }
+
+    @GetMapping
+    public PageResponse<IncidentResponse> list(
+            @RequestParam(required = false) IncidentStatus status,
+            @RequestParam(required = false) Severity severity,
+            @RequestParam(required = false) String workflow,
+            @RequestParam(required = false) Boolean open,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        PageRequest request = PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, 100),
+                Sort.by(Sort.Direction.DESC, "receivedAt"));
+        Page<Incident> result = incidents.search(status, severity, workflow, open, request);
+        return PageResponse.of(result.map(IncidentResponse::from));
+    }
+
+    @GetMapping("/stats")
+    public IncidentService.Stats stats() {
+        return incidents.stats();
+    }
+
+    @GetMapping("/{id}")
+    public IncidentResponse get(@PathVariable long id) {
+        return IncidentResponse.from(incidents.get(id));
+    }
+
+    /** Called by n8n after it retried an execution, to record whether the retry fixed it. */
+    @PostMapping("/{id}/recovery-result")
+    public IncidentResponse recoveryResult(@PathVariable long id, @Valid @RequestBody RecoveryResultRequest body) {
+        return IncidentResponse.from(incidents.recordRecoveryOutcome(id, body.success(), body.note()));
+    }
+
+    @PostMapping("/{id}/resolve")
+    public IncidentResponse resolve(@PathVariable long id,
+                                    @Valid @RequestBody(required = false) ResolveRequest body) {
+        return IncidentResponse.from(incidents.resolve(id, body == null ? null : body.note()));
+    }
+
+    /** Re-runs analysis and notification, e.g. after n8n or the AI engine was down. */
+    @PostMapping("/{id}/reprocess")
+    public IncidentResponse reprocess(@PathVariable long id) {
+        return IncidentResponse.from(orchestrator.process(id));
+    }
+}
