@@ -1,5 +1,9 @@
 package com.autoopsentry.backend.controller;
 
+import java.time.DateTimeException;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -53,9 +57,18 @@ public class IncidentController {
         return PageResponse.of(result.map(IncidentResponse::from));
     }
 
+    /** @param tz IANA time zone of the viewer (e.g. Asia/Kolkata) for the daily trend; UTC if absent or unknown */
     @GetMapping("/stats")
-    public IncidentService.Stats stats() {
-        return incidents.stats();
+    public IncidentService.Stats stats(@RequestParam(required = false) String tz) {
+        ZoneId zone = ZoneOffset.UTC;
+        if (tz != null && !tz.isBlank()) {
+            try {
+                zone = ZoneId.of(tz);
+            } catch (DateTimeException ignored) {
+                // unknown zone: keep UTC
+            }
+        }
+        return incidents.stats(zone);
     }
 
     @GetMapping("/{id}")

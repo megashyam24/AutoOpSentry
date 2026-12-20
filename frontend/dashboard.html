@@ -3,137 +3,352 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>AutoOps Sentinel - Incidents</title>
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-        rel="stylesheet"
-    >
-
+    <title>AutoOps Sentinel · Operations</title>
+    <script>
+        document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme")
+            || localStorage.getItem("sentinel.theme")
+            || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    </script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f0a93a'/%3E%3Cpath d='M16 26s7-3.5 7-8.75V10.5L16 8l-7 2.5v6.75C9 22.5 16 26 16 26z' fill='none' stroke='%231a1205' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='m12.8 17 2.3 2.3 4.2-4.3' fill='none' stroke='%231a1205' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="dashboard.css">
 </head>
 
 <body>
 
-    <header class="topbar">
-        <div class="brand">
-            <span class="brand-mark"></span>
-            <span class="brand-name">AutoOps Sentinel</span>
-            <nav class="nav">
-                <a href="dashboard.html" class="active">Incidents</a>
-                <a href="index.html">Job Finder</a>
-            </nav>
-        </div>
+<header class="topbar">
+    <a class="brand" href="dashboard.html">
+        <span class="brand-mark"><svg class="icon"><use href="#i-shield"/></svg></span>
+        <span class="brand-name">AutoOps Sentinel</span>
+    </a>
 
-        <div class="status-pill" id="backend-pill" title="Backend connection">
-            <span class="status-dot" id="backend-dot"></span>
-            <span id="backend-label">CONNECTING</span>
-        </div>
-    </header>
+    <nav class="nav" aria-label="Main">
+        <a href="#overview" data-view-link="overview" aria-current="page">
+            <svg class="icon"><use href="#i-grid"/></svg><span class="nav-label">Overview</span>
+        </a>
+        <a href="#incidents" data-view-link="incidents">
+            <svg class="icon"><use href="#i-list"/></svg><span class="nav-label">Incidents</span>
+            <span class="count" id="nav-attention" hidden></span>
+        </a>
+        <a href="index.html">
+            <svg class="icon"><use href="#i-briefcase"/></svg><span class="nav-label">Job Finder</span>
+        </a>
+    </nav>
 
-    <main class="dash">
+    <div class="topbar-end">
+        <a class="pill" href="#overview" id="system-pill" data-jump="system">
+            <span class="dot" id="system-dot"></span>
+            <span id="system-label">Checking systems…</span>
+        </a>
+        <button class="btn btn-ghost btn-icon" type="button" data-theme-toggle></button>
+    </div>
+</header>
 
-        <section class="dash-head">
+<div class="offline-banner" id="offline" hidden>
+    <svg class="icon"><use href="#i-x-circle"/></svg>
+    <span>Can't reach the Sentinel backend at <strong id="api-url"></strong>. Showing the last data received. Retrying…</span>
+</div>
+
+<main class="page">
+
+    <!-- =============================== OVERVIEW =============================== -->
+    <section class="view" id="view-overview" data-view="overview">
+
+        <div class="page-head">
             <div>
-                <div class="eyebrow">OPERATIONS</div>
+                <h1>Operations overview</h1>
+                <p class="muted">Every n8n failure Sentinel caught, what it did about it, and what still needs you.</p>
+            </div>
+            <span class="updated" id="updated">Loading…</span>
+        </div>
+
+        <!-- KPI row -->
+        <div class="kpis">
+            <article class="card hero" id="hero">
+                <div class="hero-top">
+                    <span class="eyebrow">Needs your attention</span>
+                    <span class="hero-icon" id="hero-icon"></span>
+                </div>
+                <div class="hero-value" id="hero-value"><span class="skeleton" style="width:64px;height:52px;display:inline-block"></span></div>
+                <p class="hero-text" id="hero-text">&nbsp;</p>
+                <ul class="hero-list" id="hero-list" aria-label="Where attention is needed"></ul>
+                <a class="btn btn-primary" id="hero-cta" href="#incidents" data-filter="attention" hidden>
+                    Review incidents <svg class="icon"><use href="#i-arrow-right"/></svg>
+                </a>
+            </article>
+
+            <article class="card stat">
+                <div class="stat-label"><svg class="icon"><use href="#i-wrench"/></svg>Fixed automatically</div>
+                <div class="stat-value" id="kpi-fixed">-</div>
+                <div class="stat-foot" id="kpi-fixed-foot">&nbsp;</div>
+            </article>
+            <article class="card stat">
+                <div class="stat-label"><svg class="icon"><use href="#i-zap"/></svg>Auto-fix success rate</div>
+                <div class="stat-value" id="kpi-rate">-</div>
+                <div class="meter" id="kpi-rate-meter" role="img" aria-label="Auto-fix success rate"><span></span></div>
+            </article>
+            <article class="card stat">
+                <div class="stat-label"><svg class="icon"><use href="#i-clock"/></svg>Avg time to recover</div>
+                <div class="stat-value" id="kpi-mttr">-</div>
+                <div class="stat-foot">From detection to a successful retry, last 30 days</div>
+            </article>
+            <article class="card stat">
+                <div class="stat-label"><svg class="icon"><use href="#i-activity"/></svg>Failures caught</div>
+                <div class="stat-value" id="kpi-24h">-</div>
+                <div class="stat-foot" id="kpi-24h-foot">&nbsp;</div>
+            </article>
+        </div>
+
+        <!-- Pipeline -->
+        <article class="card">
+            <div class="card-head">
+                <div>
+                    <h2 class="card-title">How Sentinel handled every failure</h2>
+                    <p class="card-sub">All time · detection to outcome</p>
+                </div>
+            </div>
+            <div class="card-body">
+                <ol class="flow" id="flow">
+                    <li class="flow-step">
+                        <span class="flow-icon"><svg class="icon"><use href="#i-activity"/></svg></span>
+                        <span class="flow-label">Detected</span>
+                        <span class="flow-value" data-flow="detected">-</span>
+                        <span class="flow-note">failures reported by n8n</span>
+                    </li>
+                    <li class="flow-step">
+                        <span class="flow-icon"><svg class="icon"><use href="#i-sparkles"/></svg></span>
+                        <span class="flow-label">Diagnosed</span>
+                        <span class="flow-value" data-flow="diagnosed">-</span>
+                        <span class="flow-note" data-flow="diagnosed-note">&nbsp;</span>
+                    </li>
+                    <li class="flow-step">
+                        <span class="flow-icon"><svg class="icon"><use href="#i-refresh"/></svg></span>
+                        <span class="flow-label">Retried automatically</span>
+                        <span class="flow-value" data-flow="retried">-</span>
+                        <span class="flow-note">judged temporary and safe</span>
+                    </li>
+                    <li class="flow-split">
+                        <div class="flow-outcome good">
+                            <svg class="icon"><use href="#i-check-circle"/></svg>
+                            <div><span class="flow-value" data-flow="recovered">-</span><span class="flow-label">Fixed automatically</span></div>
+                        </div>
+                        <div class="flow-outcome serious">
+                            <svg class="icon"><use href="#i-user"/></svg>
+                            <div><span class="flow-value" data-flow="person">-</span><span class="flow-label">Sent to a person</span></div>
+                        </div>
+                    </li>
+                </ol>
+            </div>
+        </article>
+
+        <!-- Charts -->
+        <div class="grid-2">
+            <article class="card chart-card">
+                <div class="card-head">
+                    <div>
+                        <h2 class="card-title">Failures per day</h2>
+                        <p class="card-sub" id="trend-sub">Last 14 days, by outcome</p>
+                    </div>
+                    <button class="btn btn-ghost btn-icon" type="button" data-table-toggle="trend" aria-pressed="false" title="Show as table" aria-label="Show as table">
+                        <svg class="icon"><use href="#i-table"/></svg>
+                    </button>
+                </div>
+                <div class="card-body">
+                    <ul class="legend" aria-label="Legend">
+                        <li><span class="swatch s1"></span>Fixed automatically</li>
+                        <li><span class="swatch s2"></span>Needed a person</li>
+                        <li><span class="swatch s3"></span>In progress</li>
+                    </ul>
+                    <div class="chart" id="trend-chart" role="img" aria-label="Failures per day by outcome"></div>
+                    <div class="chart-table" id="trend-table" hidden></div>
+                </div>
+            </article>
+
+            <article class="card chart-card">
+                <div class="card-head">
+                    <div>
+                        <h2 class="card-title">What is failing</h2>
+                        <p class="card-sub" id="category-sub">All failures, by diagnosed category</p>
+                    </div>
+                    <button class="btn btn-ghost btn-icon" type="button" data-table-toggle="category" aria-pressed="false" title="Show as table" aria-label="Show as table">
+                        <svg class="icon"><use href="#i-table"/></svg>
+                    </button>
+                </div>
+                <div class="card-body">
+                    <div class="chart" id="category-chart" role="img" aria-label="Failures by category"></div>
+                    <div class="chart-table" id="category-table" hidden></div>
+                    <p class="chart-note"><svg class="icon"><use href="#i-refresh"/></svg>Timeouts, network, rate-limit and external-service failures are temporary, so Sentinel may retry them automatically. Everything else goes to a person.</p>
+                </div>
+            </article>
+        </div>
+
+        <div class="grid-2">
+            <article class="card" id="system">
+                <div class="card-head">
+                    <div>
+                        <h2 class="card-title">System health</h2>
+                        <p class="card-sub" id="system-checked">&nbsp;</p>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <ul class="systems" id="systems"></ul>
+                </div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2 class="card-title">Latest activity</h2>
+                        <p class="card-sub">Most recent failures and their outcome</p>
+                    </div>
+                    <a class="btn btn-ghost" href="#incidents">View all <svg class="icon"><use href="#i-arrow-right"/></svg></a>
+                </div>
+                <div class="card-body">
+                    <ul class="activity" id="activity"></ul>
+                </div>
+            </article>
+        </div>
+    </section>
+
+    <!-- =============================== INCIDENTS =============================== -->
+    <section class="view" id="view-incidents" data-view="incidents" hidden>
+
+        <div class="page-head">
+            <div>
                 <h1>Incidents</h1>
-                <p class="subtitle">Failed n8n executions, their diagnosis, and what Sentinel did about them.</p>
+                <p class="muted">Click an incident to see its diagnosis, the decision Sentinel made, and what to do.</p>
             </div>
-            <div class="refresh">
-                <span id="updated">-</span>
-                <button class="ghost" id="refresh-btn" type="button">Refresh</button>
+        </div>
+
+        <div class="toolbar">
+            <div class="segmented" role="tablist" aria-label="Filter by outcome" id="segments">
+                <button type="button" role="tab" data-segment="" aria-selected="true">All</button>
+                <button type="button" role="tab" data-segment="attention">Needs attention <span class="seg-count" data-seg-count="attention"></span></button>
+                <button type="button" role="tab" data-segment="RETRY_REQUESTED">Auto-fixing</button>
+                <button type="button" role="tab" data-segment="RECOVERED">Fixed automatically</button>
+                <button type="button" role="tab" data-segment="RESOLVED">Resolved</button>
             </div>
-        </section>
+            <div class="toolbar-end">
+                <label class="input-icon">
+                    <svg class="icon"><use href="#i-search"/></svg>
+                    <span class="sr-only">Search workflows</span>
+                    <input class="input" type="search" id="f-workflow" placeholder="Search workflow" autocomplete="off">
+                </label>
+                <select class="select" id="f-severity" aria-label="Severity">
+                    <option value="">Any severity</option>
+                    <option value="CRITICAL">Critical</option>
+                    <option value="HIGH">High</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="LOW">Low</option>
+                </select>
+            </div>
+        </div>
 
-        <section class="stats" id="stats" aria-label="Summary">
-            <div class="stat"><span class="stat-label">Open</span><span class="stat-value" data-stat="open">-</span></div>
-            <div class="stat"><span class="stat-label">Last 24h</span><span class="stat-value" data-stat="last24h">-</span></div>
-            <div class="stat"><span class="stat-label">Awaiting retry</span><span class="stat-value" data-stat="RETRY_REQUESTED">-</span></div>
-            <div class="stat"><span class="stat-label">Auto-recovered</span><span class="stat-value ok" data-stat="RECOVERED">-</span></div>
-            <div class="stat"><span class="stat-label">Escalated</span><span class="stat-value warn" data-stat="ESCALATED">-</span></div>
-            <div class="stat"><span class="stat-label">Notify failed</span><span class="stat-value bad" data-stat="NOTIFY_FAILED">-</span></div>
-        </section>
-
-        <section class="filters" aria-label="Filters">
-            <input type="search" id="f-workflow" placeholder="Search workflow…" autocomplete="off">
-            <select id="f-status" aria-label="Status">
-                <option value="">All statuses</option>
-                <option value="open">Open only</option>
-                <option value="RETRY_REQUESTED">Retry requested</option>
-                <option value="ESCALATED">Escalated</option>
-                <option value="NOTIFY_FAILED">Notify failed</option>
-                <option value="ANALYZING">Analyzing</option>
-                <option value="RECOVERED">Recovered</option>
-                <option value="RESOLVED">Resolved</option>
-            </select>
-            <select id="f-severity" aria-label="Severity">
-                <option value="">All severities</option>
-                <option value="CRITICAL">Critical</option>
-                <option value="HIGH">High</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="LOW">Low</option>
-            </select>
-        </section>
-
-        <section class="table-wrap">
-            <table class="incidents">
+        <div class="card table-card">
+            <table class="table">
                 <thead>
-                    <tr>
-                        <th>Received</th>
-                        <th>Workflow / node</th>
-                        <th>Severity</th>
-                        <th>Category</th>
-                        <th>Decision</th>
-                        <th>Status</th>
-                    </tr>
+                <tr>
+                    <th>Status</th>
+                    <th>Workflow</th>
+                    <th>Category</th>
+                    <th>Severity</th>
+                    <th>Decision</th>
+                    <th>Analysis</th>
+                    <th class="right">Detected</th>
+                </tr>
                 </thead>
                 <tbody id="rows"></tbody>
             </table>
-            <div class="empty" id="empty" hidden>No incidents match. When an n8n workflow fails, it shows up here.</div>
-            <div class="pager">
-                <button class="ghost" id="prev" type="button">← Newer</button>
-                <span id="page-info"></span>
-                <button class="ghost" id="next" type="button">Older →</button>
+            <div class="empty" id="empty" hidden>
+                <svg class="icon"><use href="#i-inbox"/></svg>
+                <strong>No incidents here</strong>
+                <span>When a monitored n8n workflow fails, it appears here within seconds.</span>
             </div>
-        </section>
-
-    </main>
-
-    <aside class="drawer" id="drawer" aria-hidden="true">
-        <div class="drawer-panel" role="dialog" aria-labelledby="d-title">
-            <button class="close" id="drawer-close" type="button" aria-label="Close">×</button>
-            <div class="eyebrow" id="d-id"></div>
-            <h2 id="d-title"></h2>
-            <div class="badges" id="d-badges"></div>
-
-            <dl class="facts">
-                <dt>Root cause</dt><dd id="d-cause"></dd>
-                <dt>Recommendation</dt><dd id="d-recommendation"></dd>
-                <dt>Decision</dt><dd id="d-decision"></dd>
-                <dt>Analysis</dt><dd id="d-analysis"></dd>
-                <dt>Execution</dt><dd id="d-execution"></dd>
-                <dt>Timeline</dt><dd id="d-timeline"></dd>
-                <dt id="d-note-label">Note</dt><dd id="d-note"></dd>
-            </dl>
-
-            <div class="pipeline-title">ERROR</div>
-            <pre class="error-box" id="d-error"></pre>
-
-            <div class="drawer-actions" id="d-actions">
-                <textarea id="d-note-input" rows="2" placeholder="Resolution note (optional)"></textarea>
-                <div class="action-row">
-                    <button type="button" id="d-resolve">Mark resolved</button>
-                    <button type="button" class="ghost" id="d-reprocess">Re-run analysis</button>
+            <div class="pager">
+                <span id="page-info"></span>
+                <div>
+                    <button class="btn" id="prev" type="button">Newer</button>
+                    <button class="btn" id="next" type="button">Older</button>
                 </div>
             </div>
-            <div id="d-message" class="drawer-message"></div>
         </div>
-    </aside>
+    </section>
+</main>
 
-    <script src="dashboard.js"></script>
+<footer class="site-foot">
+    <span><svg class="icon"><use href="#i-shield"/></svg>AutoOps Sentinel v2: watches n8n, diagnoses with AI, fixes what is safe to fix</span>
+    <span>Backend <code class="api-base"></code></span>
+</footer>
+
+<!-- =============================== DRAWER =============================== -->
+<div class="drawer" id="drawer" aria-hidden="true">
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="d-title">
+        <header class="drawer-head">
+            <div class="drawer-ids" id="d-ids"></div>
+            <button class="btn btn-ghost btn-icon" id="drawer-close" type="button" aria-label="Close">
+                <svg class="icon"><use href="#i-x"/></svg>
+            </button>
+        </header>
+        <div class="drawer-scroll">
+            <h2 class="drawer-title" id="d-title"></h2>
+            <div class="drawer-badges" id="d-badges"></div>
+
+            <ol class="steps" id="d-steps" aria-label="What happened"></ol>
+
+            <section class="callout" id="d-fix">
+                <div class="callout-head"><svg class="icon"><use href="#i-wrench"/></svg>How to fix it</div>
+                <p id="d-recommendation"></p>
+            </section>
+
+            <section class="facts">
+                <div class="fact">
+                    <span class="fact-label">Root cause</span>
+                    <p id="d-cause"></p>
+                </div>
+                <div class="fact">
+                    <span class="fact-label">Why Sentinel decided this</span>
+                    <p id="d-decision"></p>
+                </div>
+                <div class="fact" id="d-note-wrap">
+                    <span class="fact-label">Outcome note</span>
+                    <p id="d-note"></p>
+                </div>
+                <div class="fact">
+                    <span class="fact-label">Diagnosis confidence</span>
+                    <div class="confidence">
+                        <div class="meter"><span id="d-confidence-bar"></span></div>
+                        <span id="d-confidence"></span>
+                    </div>
+                    <span class="faint" id="d-source"></span>
+                </div>
+            </section>
+
+            <section class="error-block">
+                <div class="error-head">
+                    <span class="fact-label">Error from n8n</span>
+                    <button class="btn btn-ghost" type="button" id="d-copy"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
+                </div>
+                <pre id="d-error"></pre>
+            </section>
+
+            <div class="drawer-links" id="d-links"></div>
+        </div>
+
+        <footer class="drawer-foot" id="d-actions">
+            <textarea class="textarea" id="d-note-input" rows="2" placeholder="Resolution note (optional): what did you change?"></textarea>
+            <div class="action-row">
+                <button class="btn btn-ghost" type="button" id="d-reprocess"><svg class="icon"><use href="#i-refresh"/></svg>Re-run analysis</button>
+                <button class="btn btn-primary" type="button" id="d-resolve"><svg class="icon"><use href="#i-check"/></svg>Mark resolved</button>
+            </div>
+            <div class="drawer-message" id="d-message" role="status"></div>
+        </footer>
+    </aside>
+</div>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="ui.js"></script>
+<script src="dashboard.js"></script>
 </body>
 </html>

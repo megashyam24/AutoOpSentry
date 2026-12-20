@@ -63,7 +63,8 @@ docker compose up --build                     # Kafka, AI engine, backend, dashb
 docker compose --profile n8n up --build       # ...plus a fresh n8n container
 ```
 
-- Dashboard: http://localhost:3000/dashboard.html
+- Dashboard: http://localhost:3000/dashboard.html (overview, incidents, system health; light/dark theme)
+- Job Finder demo app: http://localhost:3000/index.html
 - Backend: http://localhost:8080 (health: `/actuator/health`)
 - AI engine: http://localhost:5000/health
 
@@ -165,7 +166,8 @@ Branch on `{{ $json.body.action }}`:
 |---|---|---|
 | POST | `/api/events/workflow-failed` | Report a failure (n8n) |
 | GET | `/api/incidents?status=&severity=&workflow=&open=&page=&size=` | List incidents, newest first |
-| GET | `/api/incidents/stats` | Counts by status, severity, analysis source |
+| GET | `/api/incidents/stats?tz=` | Counts, auto-fix success rate and recovery time, 14-day trend |
+| GET | `/api/system/status` | Health of backend, Kafka, AI engine and n8n |
 | GET | `/api/incidents/{id}` | One incident |
 | POST | `/api/incidents/{id}/recovery-result` | `{"success": bool, "note": "..."}` from n8n after a retry |
 | POST | `/api/incidents/{id}/resolve` | `{"note": "..."}`: close it manually |

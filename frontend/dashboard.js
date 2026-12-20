@@ -1,268 +1,906 @@
-// AutoOps Sentinel incident dashboard.
-// Backend URL: ?api=http://host:8080 (remembered), otherwise http://localhost:8080.
-// All incident data is inserted with textContent: error messages come from external systems.
+// AutoOps Sentinel operations dashboard.
+// Everything that comes from the API is inserted with textContent, never as HTML.
 
 (function () {
     "use strict";
 
-    const params = new URLSearchParams(location.search);
-    if (params.get("api")) {
-        localStorage.setItem("sentinel.api", params.get("api"));
-    }
-    const API = (localStorage.getItem("sentinel.api") || "http://localhost:8080").replace(/\/+$/, "");
-    const REFRESH_MS = 10000;
-    const PAGE_SIZE = 20;
-
+    const S = window.Sentinel;
+    const { api, icon, el, number, percent, duration, relativeTime, dateTime, humanize } = S;
     const $ = (id) => document.getElementById(id);
-    const state = { page: 0, totalPages: 0, current: null, timer: null, loading: false };
+    const SVG = "http://www.w3.org/2000/svg";
 
-    // ---------- helpers ----------
+    const DATA_EVERY_MS = 10000;
+    const STATUS_EVERY_MS = 20000;
+    const PAGE_SIZE = 12;
+    const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-    async function api(path, options = {}) {
-        const response = await fetch(API + path, {
-            ...options,
-            headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-        });
-        if (!response.ok) {
-            let detail = "HTTP " + response.status;
-            try {
-                const body = await response.json();
-                detail = body.detail || body.error || detail;
-            } catch (_) { /* not JSON */ }
-            throw new Error(detail);
+    const state = {
+        view: "overview",
+        segment: "",
+        workflow: "",
+        severity: "",
+        page: 0,
+        stats: null,
+        lastUpdated: null,
+        openId: null,
+        openIncident: null,
+    };
+
+    // ---------------------------------------------------------------- vocabulary
+
+    const STATUS = {
+        RECOVERED: { tone: "good", icon: "check-circle", label: "Auto-fixed" },
+        RESOLVED: { tone: "neutral", icon: "check", label: "Resolved" },
+        ESCALATED: { tone: "serious", icon: "alert", label: "Needs attention" },
+        NOTIFY_FAILED: { tone: "critical", icon: "x-circle", label: "Delivery failed" },
+        RETRY_REQUESTED: { tone: "active", icon: "loader", label: "Auto-fixing" },
+        RETRY_STALE: { tone: "warning", icon: "alert", label: "Retry unconfirmed" },
+        ANALYZING: { tone: "active", icon: "loader", label: "Analyzing" },
+        RECEIVED: { tone: "active", icon: "loader", label: "Analyzing" },
+    };
+
+    /** A retry n8n never reported back on within this time is shown as unconfirmed, not spinning forever. */
+    const RETRY_STALE_MS = 10 * 60 * 1000;
+
+    function displayStatus(incident) {
+        if (incident.status === "RETRY_REQUESTED") {
+            const since = Date.parse(incident.notifiedAt || incident.updatedAt || incident.receivedAt);
+            if (Date.now() - since > RETRY_STALE_MS) return "RETRY_STALE";
         }
-        return response.json();
+        return incident.status;
     }
 
-    function el(tag, className, text) {
-        const node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== undefined && text !== null) node.textContent = text;
+    const TRANSIENT = new Set(["NETWORK", "TIMEOUT", "RATE_LIMIT", "EXTERNAL_SERVICE"]);
+
+    const SYSTEM_ICON = { backend: "shield", kafka: "server", ai: "sparkles", n8n: "zap" };
+    const SYSTEM_STATE = {
+        UP: { tone: "good", icon: "check-circle", label: "Operational", dot: "good" },
+        DEGRADED: { tone: "warning", icon: "alert", label: "Degraded", dot: "warning" },
+        DOWN: { tone: "critical", icon: "x-circle", label: "Down", dot: "critical" },
+    };
+
+    function statusChip(status) {
+        const s = STATUS[status] || { tone: "neutral", icon: "clock", label: humanize(status) };
+        const chip = el("span", "status " + s.tone);
+        chip.append(icon(s.icon), document.createTextNode(s.label));
+        return chip;
+    }
+
+    function sevChip(severity) {
+        return severity ? el("span", "sev " + severity, humanize(severity)) : el("span", "faint", "-");
+    }
+
+    function chip(text, iconName) {
+        const c = el("span", "chip");
+        if (iconName) c.append(icon(iconName));
+        c.append(document.createTextNode(text));
+        return c;
+    }
+
+    function setText(id, text) {
+        $(id).textContent = text;
+    }
+
+    // ---------------------------------------------------------------- routing
+
+    function route() {
+        const hash = location.hash.replace(/^#/, "");
+        const incident = hash.match(/^incident\/(\d+)$/);
+        const view = incident || hash === "incidents" ? "incidents" : "overview";
+
+        if (view !== state.view) {
+            state.view = view;
+            document.querySelectorAll("[data-view]").forEach((section) => {
+                section.hidden = section.dataset.view !== view;
+            });
+            document.querySelectorAll("[data-view-link]").forEach((link) => {
+                if (link.dataset.viewLink === view) link.setAttribute("aria-current", "page");
+                else link.removeAttribute("aria-current");
+            });
+            window.scrollTo({ top: 0 });
+        }
+        if (view === "incidents") loadIncidents();
+        if (view === "overview") requestAnimationFrame(drawCharts);
+
+        if (incident) openDrawer(Number(incident[1]));
+        else if (state.openId !== null) closeDrawer(false);
+    }
+
+    // ---------------------------------------------------------------- data loading
+
+    async function refresh() {
+        let stats, latest;
+        try {
+            [stats, latest] = await Promise.all([
+                api("/api/incidents/stats?tz=" + encodeURIComponent(TZ)),
+                api("/api/incidents?page=0&size=5"),
+            ]);
+        } catch (error) {
+            setText("api-url", S.API);
+            $("offline").hidden = false;
+            renderUpdated();
+            return;
+        }
+        state.stats = stats;
+        state.lastUpdated = Date.now();
+        $("offline").hidden = true;
+        renderUpdated();
+        try {
+            renderStats(stats);
+            renderActivity(latest.content || []);
+        } catch (error) {
+            console.error("Dashboard render failed", error);
+        }
+        if (state.view === "incidents") loadIncidents();
+        if (state.openId !== null) refreshDrawer();
+    }
+
+    async function refreshSystem() {
+        try {
+            renderSystem(await api("/api/system/status"));
+        } catch (_) {
+            renderSystem({
+                checkedAt: new Date().toISOString(),
+                overall: "DOWN",
+                components: [{ id: "backend", name: "Sentinel backend", state: "DOWN", detail: "Unreachable from this browser" }],
+            });
+        }
+    }
+
+    function renderUpdated() {
+        const label = $("updated");
+        label.replaceChildren();
+        if (!state.lastUpdated) {
+            label.textContent = $("offline").hidden ? "Loading…" : "Waiting for the backend…";
+            return;
+        }
+        const live = el("span", "dot good live");
+        label.append(live, document.createTextNode(" Live · updated " + relativeTime(new Date(state.lastUpdated).toISOString())));
+    }
+
+    // ---------------------------------------------------------------- overview: KPIs + flow
+
+    function renderStats(stats) {
+        const byStatus = stats.byStatus || {};
+        const fix = stats.autoFix || {};
+        const attention = stats.needsAttention || 0;
+
+        // Hero
+        const hero = $("hero");
+        hero.classList.toggle("attention", attention > 0);
+        hero.classList.toggle("clear", attention === 0);
+        $("hero-icon").replaceChildren(icon(attention > 0 ? "alert" : "check-circle"));
+        setText("hero-value", attention > 0 ? number(attention) : "All clear");
+        if (attention > 0) {
+            const failed = byStatus.NOTIFY_FAILED || 0;
+            setText("hero-text", (attention === 1 ? "failure Sentinel" : "failures Sentinel") +
+                " didn't fix safely on its own" + (failed ? ` · ${failed} alert${failed === 1 ? "" : "s"} not delivered` : ""));
+        } else {
+            setText("hero-text", stats.total
+                ? "Nothing is waiting for you. Every failure so far was fixed or resolved."
+                : "No failures yet. Sentinel is watching your n8n workflows.");
+        }
+        $("hero-cta").hidden = attention === 0;
+        if (attention === 0) $("hero-list").replaceChildren();
+        else loadAttentionBreakdown(byStatus.NOTIFY_FAILED || 0);
+
+        const nav = $("nav-attention");
+        nav.hidden = attention === 0;
+        nav.textContent = number(attention);
+        document.querySelectorAll('[data-seg-count="attention"]').forEach((c) => {
+            c.textContent = byStatus.ESCALATED ? number(byStatus.ESCALATED) : "";
+        });
+        document.title = (attention ? `(${attention}) ` : "") + "AutoOps Sentinel · Operations";
+
+        // KPI tiles
+        setText("kpi-fixed", number(fix.recovered || 0));
+        setText("kpi-fixed-foot", fix.attempted
+            ? `of ${number(fix.attempted)} automatic ${fix.attempted === 1 ? "retry" : "retries"} · no person needed`
+            : "No automatic retries yet");
+
+        setText("kpi-rate", fix.successRate === null || fix.successRate === undefined ? "-" : percent(fix.successRate));
+        const meter = $("kpi-rate-meter");
+        const rate = fix.successRate || 0;
+        meter.firstElementChild.style.width = Math.round(rate * 100) + "%";
+        meter.classList.toggle("low", fix.successRate !== null && fix.successRate !== undefined && rate < 0.6);
+        meter.setAttribute("aria-label", "Auto-fix success rate " + percent(fix.successRate));
+
+        setText("kpi-mttr", duration(fix.avgRecoverySeconds));
+        setText("kpi-24h", number(stats.last24h || 0));
+        setText("kpi-24h-foot", `in the last 24 hours · ${number(stats.total || 0)} all time`);
+
+        // Flow
+        const src = stats.byAnalysisSource || {};
+        const ai = src.AI || 0, rules = src.RULES || 0;
+        const flow = (key, value) => {
+            const node = document.querySelector(`[data-flow="${key}"]`);
+            if (node) node.textContent = value;
+        };
+        flow("detected", number(stats.total || 0));
+        flow("diagnosed", number(ai + rules));
+        flow("diagnosed-note", `AI ${number(ai)} · built-in rules ${number(rules)}`);
+        flow("retried", number(fix.attempted || 0));
+        flow("recovered", number(byStatus.RECOVERED || 0));
+        flow("person", number((byStatus.ESCALATED || 0) + (byStatus.RESOLVED || 0) + (byStatus.NOTIFY_FAILED || 0)));
+
+        drawCharts();
+    }
+
+    /** The workflows behind the "needs your attention" number, most affected first. */
+    async function loadAttentionBreakdown(deliveryFailed) {
+        try {
+            const page = await api("/api/incidents?status=ESCALATED&size=200");
+            const counts = new Map();
+            for (const i of page.content || []) counts.set(i.workflow, (counts.get(i.workflow) || 0) + 1);
+            const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+            const list = $("hero-list");
+            list.replaceChildren();
+            top.slice(0, 3).forEach(([workflow, count]) => {
+                const li = el("li");
+                li.append(el("span", "name", workflow), el("span", "num", count + (count === 1 ? " failure" : " failures")));
+                list.append(li);
+            });
+            if (top.length > 3) {
+                const rest = top.slice(3).reduce((sum, [, c]) => sum + c, 0);
+                const li = el("li");
+                li.append(el("span", "name faint", `${top.length - 3} more workflow${top.length - 3 === 1 ? "" : "s"}`),
+                    el("span", "num", rest + (rest === 1 ? " failure" : " failures")));
+                list.append(li);
+            }
+            if (deliveryFailed) {
+                const li = el("li");
+                li.append(el("span", "name", "Alerts n8n didn't accept"), el("span", "num", String(deliveryFailed)));
+                list.append(li);
+            }
+        } catch (_) { /* keep the last list */ }
+    }
+
+    // ---------------------------------------------------------------- charts
+
+    const tooltip = $("tooltip");
+
+    function svgEl(tag, attrs, className) {
+        const node = document.createElementNS(SVG, tag);
+        for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+        if (className) node.setAttribute("class", className);
         return node;
     }
 
-    function badge(prefix, value, label) {
-        if (!value) return el("span", "cell-muted", "-");
-        return el("span", "badge " + prefix + "-" + value, label || humanize(value));
+    function svgText(x, y, text, className, anchor) {
+        const t = svgEl("text", { x, y, "text-anchor": anchor || "start" }, className);
+        t.textContent = text;
+        return t;
     }
 
-    function humanize(value) {
-        return String(value).toLowerCase().replace(/_/g, " ");
+    /** Path for a bar whose data end (top or right) has rounded corners and whose base is square. */
+    function barPath(x, y, w, h, r, horizontal) {
+        r = Math.max(0, Math.min(r, horizontal ? w : h, horizontal ? h / 2 : w / 2));
+        if (horizontal) {
+            return `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h - r} Q${x + w},${y + h} ${x + w - r},${y + h} H${x} Z`;
+        }
+        return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
     }
 
-    function formatTime(iso) {
-        if (!iso) return "-";
-        const date = new Date(iso);
-        const diff = (Date.now() - date.getTime()) / 1000;
-        if (diff < 60) return "just now";
-        if (diff < 3600) return Math.floor(diff / 60) + " min ago";
-        if (diff < 86400) return Math.floor(diff / 3600) + " h ago";
-        return date.toLocaleString();
+    /** Integer axis for counts: about four steps of 1, 2, 5, 10, 20, 50… */
+    function countAxis(max) {
+        const raw = Math.max(1, Math.ceil(max / 4));
+        const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+        const step = [1, 2, 5, 10].map((f) => f * pow).find((v) => v >= raw);
+        return { step, top: Math.max(step, Math.ceil(max / step) * step) };
     }
 
-    function setBackendStatus(ok, message) {
-        $("backend-pill").classList.toggle("down", !ok);
-        $("backend-label").textContent = ok ? "LIVE" : "OFFLINE";
-        $("backend-pill").title = ok ? "Connected to " + API : message + " (" + API + ")";
+    function showTooltip(event, title, rows) {
+        tooltip.replaceChildren(el("div", "tooltip-title", title));
+        for (const row of rows) {
+            const line = el("div", "tooltip-row");
+            if (row.swatch) line.append(el("span", "swatch " + row.swatch));
+            line.append(el("span", null, row.label), el("strong", null, row.value));
+            tooltip.append(line);
+        }
+        tooltip.hidden = false;
+        const pad = 14;
+        const rect = tooltip.getBoundingClientRect();
+        let x = event.clientX + pad, y = event.clientY + pad;
+        if (x + rect.width > window.innerWidth - 8) x = event.clientX - rect.width - pad;
+        if (y + rect.height > window.innerHeight - 8) y = event.clientY - rect.height - pad;
+        tooltip.style.left = x + "px";
+        tooltip.style.top = y + "px";
     }
 
-    // ---------- data ----------
-
-    function query() {
-        const q = new URLSearchParams({ page: state.page, size: PAGE_SIZE });
-        const status = $("f-status").value;
-        if (status === "open") q.set("open", "true");
-        else if (status) q.set("status", status);
-        if ($("f-severity").value) q.set("severity", $("f-severity").value);
-        if ($("f-workflow").value.trim()) q.set("workflow", $("f-workflow").value.trim());
-        return q.toString();
+    function hideTooltip() {
+        tooltip.hidden = true;
     }
 
-    async function load() {
-        if (state.loading) return;
-        state.loading = true;
-        try {
-            const [stats, page] = await Promise.all([
-                api("/api/incidents/stats"),
-                api("/api/incidents?" + query()),
-            ]);
-            renderStats(stats);
-            renderRows(page);
-            setBackendStatus(true);
-            $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
-        } catch (error) {
-            setBackendStatus(false, error.message);
-            $("updated").textContent = "Cannot reach backend";
-        } finally {
-            state.loading = false;
+    function drawCharts() {
+        if (!state.stats || state.view !== "overview") return;
+        drawTrend(state.stats.trend || []);
+        drawCategories(state.stats.byCategory || {});
+    }
+
+    const SERIES = [
+        { key: "autoFixed", label: "Fixed automatically", cls: "s1" },
+        { key: "neededPerson", label: "Needed a person", cls: "s2" },
+        { key: "inProgress", label: "In progress", cls: "s3" },
+    ];
+
+    function dayLabel(iso, long) {
+        const [y, m, d] = iso.split("-").map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString(undefined,
+            long ? { weekday: "short", month: "short", day: "numeric" } : { month: "short", day: "numeric" });
+    }
+
+    function drawTrend(trend) {
+        const host = $("trend-chart");
+        const width = Math.max(280, host.clientWidth || 560);
+        const height = 220;
+        const m = { top: 10, right: 6, bottom: 26, left: 30 };
+        const plotW = width - m.left - m.right;
+        const plotH = height - m.top - m.bottom;
+
+        const totals = trend.map((d) => SERIES.reduce((sum, s) => sum + (d[s.key] || 0), 0));
+        const max = Math.max(0, ...totals);
+        const sum = totals.reduce((a, b) => a + b, 0);
+        const fixed = trend.reduce((a, d) => a + (d.autoFixed || 0), 0);
+        setText("trend-sub", sum
+            ? `${number(sum)} failure${sum === 1 ? "" : "s"} in the last 14 days · ${number(fixed)} fixed automatically`
+            : "Last 14 days, by outcome");
+        if (!trend.length || max === 0) {
+            host.replaceChildren(el("div", "chart-empty", "No failures in the last 14 days. Quiet is good."));
+            renderTrendTable(trend);
+            return;
+        }
+
+        const { step, top } = countAxis(max);
+        const y = (v) => m.top + plotH - (v / top) * plotH;
+        const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, width, height });
+
+        // Grid + y ticks (whole numbers only)
+        for (let value = 0; value <= top; value += step) {
+            const yy = Math.round(y(value)) + 0.5;
+            svg.append(svgEl("line", { x1: m.left, x2: width - m.right, y1: yy, y2: yy }, value === 0 ? "baseline" : "gridline"));
+            svg.append(svgText(m.left - 8, yy + 4, number(value), "tick", "end"));
+        }
+
+        const band = plotW / trend.length;
+        const barW = Math.min(24, Math.max(6, band * 0.56));
+        const labelEvery = Math.max(1, Math.ceil(56 / band));
+
+        trend.forEach((day, i) => {
+            const cx = m.left + band * i + band / 2;
+            const g = svgEl("g", {}, "col");
+            g.append(svgEl("rect", { x: m.left + band * i, y: m.top, width: band, height: plotH, rx: 6 }, "band-hover"));
+
+            let cursor = y(0);
+            const visible = SERIES.filter((s) => day[s.key] > 0);
+            visible.forEach((s, index) => {
+                const h = (day[s.key] / top) * plotH;
+                const isTop = index === visible.length - 1;
+                const gap = isTop ? 0 : 2;
+                const segH = Math.max(1, h - gap);
+                const yTop = cursor - h + gap;
+                g.append(svgEl("path", { d: barPath(cx - barW / 2, yTop, barW, segH, isTop ? 4 : 0, false) }, s.cls));
+                cursor -= h;
+            });
+
+            // Hit target: the whole column band, much bigger than the bar
+            const hit = svgEl("rect", { x: m.left + band * i, y: m.top, width: band, height: plotH + m.bottom }, "hit");
+            hit.addEventListener("mousemove", (event) => showTooltip(event, dayLabel(day.date, true), [
+                ...SERIES.map((s) => ({ swatch: s.cls, label: s.label, value: number(day[s.key] || 0) })),
+                { label: "Total", value: number(totals[i]) },
+            ]));
+            hit.addEventListener("mouseleave", hideTooltip);
+            g.append(hit);
+            svg.append(g);
+
+            const fromEnd = trend.length - 1 - i;
+            if (fromEnd % labelEvery === 0) {
+                svg.append(svgText(cx, height - 8, dayLabel(day.date), "tick", "middle"));
+            }
+        });
+
+        host.replaceChildren(svg);
+        renderTrendTable(trend);
+    }
+
+    function renderTrendTable(trend) {
+        const table = el("table");
+        const head = el("tr");
+        head.append(el("th", null, "Day"), ...SERIES.map((s) => el("th", "num", s.label)), el("th", "num", "Total"));
+        const thead = el("thead");
+        thead.append(head);
+        table.append(thead);
+        const body = el("tbody");
+        [...trend].reverse().forEach((day) => {
+            const tr = el("tr");
+            const total = SERIES.reduce((sum, s) => sum + (day[s.key] || 0), 0);
+            tr.append(el("td", null, dayLabel(day.date, true)),
+                ...SERIES.map((s) => el("td", "num", number(day[s.key] || 0))), el("td", "num", number(total)));
+            body.append(tr);
+        });
+        table.append(body);
+        $("trend-table").replaceChildren(table);
+    }
+
+    function drawCategories(byCategory) {
+        const host = $("category-chart");
+        const rows = Object.entries(byCategory)
+            .filter(([, count]) => count > 0)
+            .sort((a, b) => b[1] - a[1]);
+        const total = rows.reduce((sum, [, c]) => sum + c, 0);
+        const temporary = rows.filter(([c]) => TRANSIENT.has(c)).reduce((sum, [, c]) => sum + c, 0);
+        setText("category-sub", total
+            ? `${percent(temporary / total)} of failures were temporary and could be retried`
+            : "All failures, by diagnosed category");
+
+        if (!rows.length) {
+            host.replaceChildren(el("div", "chart-empty", "Categories appear once failures are diagnosed."));
+            renderCategoryTable(rows, total);
+            return;
+        }
+
+        const width = Math.max(260, host.clientWidth || 400);
+        const rowH = 34, barH = 14, labelW = Math.min(132, width * 0.38), valueW = 34;
+        const height = rows.length * rowH + 4;
+        const plotW = width - labelW - valueW;
+        const max = rows[0][1];
+        const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, width, height });
+
+        rows.forEach(([category, count], i) => {
+            const yMid = i * rowH + rowH / 2;
+            const g = svgEl("g", {}, "bar");
+            g.append(svgEl("rect", { x: 0, y: i * rowH + 2, width, height: rowH - 4, rx: 6 }, "band-hover"));
+            g.append(svgText(0, yMid + 4, humanize(category), "label"));
+            const w = Math.max(3, (count / max) * plotW);
+            g.append(svgEl("line", { x1: labelW, x2: labelW, y1: yMid - barH / 2 - 3, y2: yMid + barH / 2 + 3 }, "baseline"));
+            g.append(svgEl("path", { d: barPath(labelW, yMid - barH / 2, w, barH, 4, true) }, "s1"));
+            g.append(svgText(labelW + w + 8, yMid + 4, number(count), "value"));
+
+            const hit = svgEl("rect", { x: 0, y: i * rowH, width, height: rowH }, "hit");
+            hit.addEventListener("mousemove", (event) => showTooltip(event, humanize(category), [
+                { label: "Failures", value: number(count) },
+                { label: "Share", value: percent(count / total) },
+                { label: TRANSIENT.has(category) ? "Temporary: can be auto-retried" : "Needs a change by a person", value: "" },
+            ]));
+            hit.addEventListener("mouseleave", hideTooltip);
+            g.append(hit);
+            svg.append(g);
+        });
+
+        host.replaceChildren(svg);
+        renderCategoryTable(rows, total);
+    }
+
+    function renderCategoryTable(rows, total) {
+        const table = el("table");
+        const head = el("tr");
+        head.append(el("th", null, "Category"), el("th", null, "Handling"), el("th", "num", "Failures"), el("th", "num", "Share"));
+        const thead = el("thead");
+        thead.append(head);
+        table.append(thead);
+        const body = el("tbody");
+        rows.forEach(([category, count]) => {
+            const tr = el("tr");
+            tr.append(el("td", null, humanize(category)),
+                el("td", null, TRANSIENT.has(category) ? "Auto-retry eligible" : "Person"),
+                el("td", "num", number(count)), el("td", "num", percent(count / total)));
+            body.append(tr);
+        });
+        table.append(body);
+        $("category-table").replaceChildren(table);
+    }
+
+    document.querySelectorAll("[data-table-toggle]").forEach((button) => {
+        button.addEventListener("click", () => {
+            const name = button.dataset.tableToggle;
+            const showTable = button.getAttribute("aria-pressed") !== "true";
+            button.setAttribute("aria-pressed", String(showTable));
+            button.replaceChildren(icon(showTable ? "chart" : "table"));
+            const label = showTable ? "Show as chart" : "Show as table";
+            button.title = label;
+            button.setAttribute("aria-label", label);
+            $(name + "-chart").hidden = showTable;
+            $(name + "-table").hidden = !showTable;
+            const legend = button.closest(".card").querySelector(".legend");
+            if (legend) legend.hidden = showTable;
+            if (!showTable) drawCharts();
+        });
+    });
+
+    let resizeTimer;
+    window.addEventListener("resize", () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(drawCharts, 120);
+    });
+
+    // ---------------------------------------------------------------- overview: systems + activity
+
+    function renderSystem(status) {
+        const list = $("systems");
+        list.replaceChildren();
+        for (const c of status.components || []) {
+            const s = SYSTEM_STATE[c.state] || SYSTEM_STATE.DOWN;
+            const li = el("li");
+            const iconBox = el("span", "sys-icon");
+            iconBox.append(icon(SYSTEM_ICON[c.id] || "server"));
+            const text = el("div");
+            text.append(el("div", "sys-name", c.name), el("div", "sys-detail", c.detail || ""));
+            const badge = el("span", "status " + s.tone);
+            badge.append(icon(s.icon), document.createTextNode(s.label));
+            li.append(iconBox, text, badge);
+            list.append(li);
+        }
+        setText("system-checked", "Checked " + relativeTime(status.checkedAt) + " · refreshes every 20 s");
+
+        const overall = SYSTEM_STATE[status.overall] || SYSTEM_STATE.DOWN;
+        const affected = (status.components || []).filter((c) => c.state !== "UP").map((c) => c.name);
+        $("system-dot").className = "dot live " + overall.dot;
+        setText("system-label", status.overall === "UP"
+            ? "All systems operational"
+            : `${overall.label}: ${affected.join(", ")}`);
+    }
+
+    function renderActivity(items) {
+        const list = $("activity");
+        list.replaceChildren();
+        if (!items.length) {
+            list.append(el("li", "list-empty", "No failures yet. When an n8n workflow fails, it shows up here."));
+            return;
+        }
+        for (const incident of items) {
+            const s = STATUS[displayStatus(incident)] || STATUS.RECEIVED;
+            const li = el("li");
+            li.tabIndex = 0;
+            const iconBox = el("span", "act-icon " + s.tone);
+            iconBox.append(icon(s.icon));
+            const main = el("div", "act-main");
+            main.append(
+                el("div", "act-title", incident.workflow),
+                el("div", "act-sub", s.label + " · " + (incident.category ? humanize(incident.category) : "Diagnosing") +
+                    (incident.node && incident.node !== "unknown" ? " at " + incident.node : "")),
+            );
+            const time = el("span", "act-time", relativeTime(incident.receivedAt));
+            time.title = dateTime(incident.receivedAt);
+            li.append(iconBox, main, time);
+            const open = () => { location.hash = "incident/" + incident.id; };
+            li.addEventListener("click", open);
+            li.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+            list.append(li);
         }
     }
 
-    function renderStats(stats) {
-        document.querySelectorAll("[data-stat]").forEach((node) => {
-            const key = node.dataset.stat;
-            const value = key in stats ? stats[key] : (stats.byStatus || {})[key];
-            node.textContent = value === undefined ? "-" : value;
-        });
+    // ---------------------------------------------------------------- incidents view
+
+    let loadSeq = 0;
+
+    async function loadIncidents() {
+        const params = new URLSearchParams({ page: state.page, size: PAGE_SIZE });
+        if (state.segment === "attention") params.set("status", "ESCALATED");
+        else if (state.segment) params.set("status", state.segment);
+        if (state.severity) params.set("severity", state.severity);
+        if (state.workflow) params.set("workflow", state.workflow);
+
+        const seq = ++loadSeq;
+        try {
+            const page = await api("/api/incidents?" + params);
+            if (seq !== loadSeq) return;
+            renderRows(page);
+        } catch (_) {
+            if (seq !== loadSeq) return;
+            $("offline").hidden = false;
+            setText("api-url", S.API);
+        }
     }
 
     function renderRows(page) {
-        const tbody = $("rows");
-        tbody.replaceChildren();
-        state.totalPages = page.totalPages;
+        const rows = $("rows");
+        rows.replaceChildren();
+        const items = page.content || [];
+        $("empty").hidden = items.length > 0;
 
-        page.content.forEach((incident) => {
+        for (const incident of items) {
             const tr = el("tr");
             tr.tabIndex = 0;
-            tr.addEventListener("click", () => openDrawer(incident.id));
-            tr.addEventListener("keydown", (e) => { if (e.key === "Enter") openDrawer(incident.id); });
 
-            const time = el("td", "cell-time", formatTime(incident.receivedAt));
-            time.title = new Date(incident.receivedAt).toLocaleString();
+            const statusCell = el("td");
+            statusCell.append(statusChip(displayStatus(incident)));
 
-            const wf = el("td", "cell-wf");
-            wf.append(el("strong", null, incident.workflow), el("span", null, incident.node));
+            const wf = el("td");
+            wf.append(el("div", "wf-name", incident.workflow),
+                el("div", "wf-node", incident.node && incident.node !== "unknown" ? incident.node : "Node not reported"));
 
-            const sev = el("td"); sev.append(badge("sev", incident.severity, incident.severity));
-            const cat = el("td", "cell-muted", incident.category ? humanize(incident.category) : "-");
-            const act = el("td"); act.append(badge("act", incident.action));
-            const st = el("td"); st.append(badge("st", incident.status));
+            const category = el("td", null, incident.category ? humanize(incident.category) : "-");
 
-            tr.append(time, wf, sev, cat, act, st);
-            tbody.append(tr);
-        });
+            const sev = el("td");
+            sev.append(sevChip(incident.severity));
 
-        $("empty").hidden = page.content.length > 0;
-        $("page-info").textContent = page.totalElements
-            ? `Page ${page.page + 1} of ${Math.max(page.totalPages, 1)} · ${page.totalElements} incidents`
-            : "";
-        $("prev").disabled = state.page === 0;
-        $("next").disabled = state.page + 1 >= page.totalPages;
+            const decision = el("td");
+            if (incident.action === "RETRY") decision.append(chip("Auto-retry", "refresh"));
+            else if (incident.action === "ESCALATE") decision.append(chip("Sent to a person", "user"));
+            else decision.append(el("span", "faint", "Pending"));
+
+            const analysis = el("td");
+            if (incident.analysisSource) {
+                analysis.textContent = (incident.analysisSource === "AI" ? "AI" : "Rules") +
+                    (incident.confidence !== null && incident.confidence !== undefined ? " · " + percent(incident.confidence) : "");
+            } else {
+                analysis.append(el("span", "faint", "-"));
+            }
+
+            const when = el("td", "right cell-time", relativeTime(incident.receivedAt));
+            when.title = dateTime(incident.receivedAt);
+
+            tr.append(statusCell, wf, category, sev, decision, analysis, when);
+            const open = () => { location.hash = "incident/" + incident.id; };
+            tr.addEventListener("click", open);
+            tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+            rows.append(tr);
+        }
+
+        const total = page.totalElements || 0;
+        const from = total ? page.page * page.size + 1 : 0;
+        const to = Math.min(total, (page.page + 1) * page.size);
+        setText("page-info", total ? `${number(from)}–${number(to)} of ${number(total)}` : "No incidents");
+        $("prev").disabled = page.page <= 0;
+        $("next").disabled = page.page + 1 >= (page.totalPages || 0);
     }
 
-    // ---------- drawer ----------
+    function selectSegment(segment) {
+        state.segment = segment;
+        state.page = 0;
+        document.querySelectorAll("[data-segment]").forEach((b) => {
+            b.setAttribute("aria-selected", String(b.dataset.segment === segment));
+        });
+        loadIncidents();
+    }
+
+    document.querySelectorAll("[data-segment]").forEach((button) => {
+        button.addEventListener("click", () => selectSegment(button.dataset.segment));
+    });
+
+    let searchTimer;
+    $("f-workflow").addEventListener("input", (event) => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+            state.workflow = event.target.value.trim();
+            state.page = 0;
+            loadIncidents();
+        }, 250);
+    });
+
+    $("f-severity").addEventListener("change", (event) => {
+        state.severity = event.target.value;
+        state.page = 0;
+        loadIncidents();
+    });
+
+    $("prev").addEventListener("click", () => { state.page = Math.max(0, state.page - 1); loadIncidents(); });
+    $("next").addEventListener("click", () => { state.page += 1; loadIncidents(); });
+
+    document.querySelectorAll('[data-filter="attention"]').forEach((link) => {
+        link.addEventListener("click", () => selectSegment("attention"));
+    });
+
+    $("system-pill").addEventListener("click", (event) => {
+        event.preventDefault();
+        if (state.view !== "overview") location.hash = "overview";
+        requestAnimationFrame(() => $("system").scrollIntoView({ behavior: "smooth", block: "center" }));
+    });
+
+    // ---------------------------------------------------------------- drawer
+
+    const drawer = $("drawer");
+    let lastFocus = null;
 
     async function openDrawer(id) {
-        $("d-message").textContent = "";
-        $("d-note-input").value = "";
+        const first = state.openId !== id;
+        state.openId = id;
+        if (first) {
+            lastFocus = document.activeElement;
+            setText("d-message", "");
+            $("d-note-input").value = "";
+        }
+        drawer.classList.add("open");
+        drawer.setAttribute("aria-hidden", "false");
+        document.body.style.overflow = "hidden";
+        if (first) $("drawer-close").focus();
+        await refreshDrawer();
+    }
+
+    async function refreshDrawer() {
+        const id = state.openId;
         try {
-            renderDrawer(await api("/api/incidents/" + id));
-            $("drawer").classList.add("open");
-            $("drawer").setAttribute("aria-hidden", "false");
-            $("drawer-close").focus();
+            const incident = await api("/api/incidents/" + id);
+            if (state.openId === id) renderDrawer(incident);
         } catch (error) {
-            alert("Could not load incident: " + error.message);
+            if (state.openId === id) setText("d-message", "Couldn't load incident #" + id + ": " + error.message);
         }
     }
 
-    function closeDrawer() {
-        $("drawer").classList.remove("open");
-        $("drawer").setAttribute("aria-hidden", "true");
-        state.current = null;
+    function closeDrawer(updateHash = true) {
+        state.openId = null;
+        state.openIncident = null;
+        drawer.classList.remove("open");
+        drawer.setAttribute("aria-hidden", "true");
+        document.body.style.overflow = "";
+        hideTooltip();
+        if (updateHash && /^#incident\//.test(location.hash)) {
+            history.replaceState(null, "", "#incidents");
+            route();
+        }
+        if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
     }
 
-    function renderDrawer(incident) {
-        state.current = incident;
-        $("d-id").textContent = "INCIDENT #" + incident.id + " · EXECUTION " + incident.executionId;
-        $("d-title").textContent = incident.workflow + " → " + incident.node;
+    function step(tone, iconName, title, detail, time) {
+        const li = el("li", "step" + (tone ? " " + tone : ""));
+        const marker = el("span", "step-marker");
+        marker.append(icon(iconName));
+        const body = el("div");
+        body.append(el("div", "step-title", title));
+        if (detail) body.append(el("div", "step-detail", detail));
+        if (time) body.append(el("div", "step-time", dateTime(time)));
+        li.append(marker, body);
+        return li;
+    }
+
+    function renderDrawer(i) {
+        state.openIncident = i;
+
+        const ids = $("d-ids");
+        ids.replaceChildren(chip("Incident #" + i.id));
+        if (i.executionId && !i.executionId.startsWith("untracked-")) ids.append(chip("Execution " + i.executionId));
+
+        const title = $("d-title");
+        title.replaceChildren(document.createTextNode(i.workflow));
+        if (i.node && i.node !== "unknown") title.append(el("span", "node", " · " + i.node));
 
         const badges = $("d-badges");
-        badges.replaceChildren(
-            badge("sev", incident.severity, incident.severity),
-            badge("st", incident.status),
-            badge("act", incident.action),
-        );
-        if (incident.category) badges.append(el("span", "badge", humanize(incident.category)));
+        badges.replaceChildren(statusChip(displayStatus(i)));
+        if (i.severity) badges.append(sevChip(i.severity));
+        if (i.category) badges.append(chip(humanize(i.category)));
+        if (i.category && TRANSIENT.has(i.category)) badges.append(chip("Temporary", "clock"));
 
-        $("d-cause").textContent = incident.rootCause || "Not analysed yet";
-        $("d-recommendation").textContent = incident.recommendation || "-";
-        $("d-decision").textContent = incident.decisionReason || "-";
+        // Lifecycle
+        const steps = $("d-steps");
+        steps.replaceChildren();
+        steps.append(step("done", "activity", "Failure detected",
+            "n8n reported the failure" + (i.node && i.node !== "unknown" ? " at node " + i.node : ""), i.occurredAt || i.receivedAt));
 
-        const source = incident.analysisSource === "RULES" ? "Built-in rules (AI unavailable)" : "AI";
-        $("d-analysis").textContent = incident.analysisSource
-            ? `${source} · confidence ${Math.round((incident.confidence || 0) * 100)}%`
-            : "-";
-
-        const execution = $("d-execution");
-        execution.replaceChildren();
-        if (incident.executionUrl && /^https?:\/\//i.test(incident.executionUrl)) {
-            const link = el("a", null, "Open in n8n ↗");
-            link.href = incident.executionUrl;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            execution.append(link);
+        if (i.analysisSource) {
+            steps.append(step("done", "sparkles", "Diagnosed",
+                (i.analysisSource === "AI" ? "By AI (Gemini)" : "By built-in rules") +
+                (i.category ? " as " + humanize(i.category).toLowerCase() : "") +
+                (i.recoverable === true ? ", likely temporary" : i.recoverable === false ? ", needs a change" : "")));
         } else {
-            execution.textContent = incident.executionId;
+            steps.append(step("active", "loader", "Diagnosing", "Working out the cause…"));
         }
 
-        const timeline = [
-            "Received " + new Date(incident.receivedAt).toLocaleString(),
-            incident.notifiedAt ? "n8n notified " + new Date(incident.notifiedAt).toLocaleString() : null,
-            incident.notifyError ? "n8n unreachable: " + incident.notifyError : null,
-            incident.closedAt ? "Closed " + new Date(incident.closedAt).toLocaleString() : null,
-        ].filter(Boolean);
-        const timelineNode = $("d-timeline");
-        timelineNode.replaceChildren(...timeline.map((line) => el("div", null, line)));
-
-        const hasNote = Boolean(incident.resolutionNote);
-        $("d-note-label").hidden = !hasNote;
-        $("d-note").hidden = !hasNote;
-        $("d-note").textContent = incident.resolutionNote || "";
-
-        $("d-error").textContent = incident.error;
-
-        const closed = incident.status === "RECOVERED" || incident.status === "RESOLVED";
-        $("d-actions").hidden = closed;
-    }
-
-    async function act(path, body, busyText) {
-        const id = state.current && state.current.id;
-        if (!id) return;
-        const buttons = [$("d-resolve"), $("d-reprocess")];
-        buttons.forEach((b) => (b.disabled = true));
-        $("d-message").textContent = busyText;
-        try {
-            const updated = await api(`/api/incidents/${id}/${path}`, {
-                method: "POST",
-                body: body ? JSON.stringify(body) : undefined,
-            });
-            renderDrawer(updated);
-            $("d-message").textContent = "Done.";
-            load();
-        } catch (error) {
-            $("d-message").textContent = "Failed: " + error.message;
-        } finally {
-            buttons.forEach((b) => (b.disabled = false));
+        if (i.status === "NOTIFY_FAILED") {
+            steps.append(step("critical", "x-circle", "Decision not delivered",
+                "Sentinel decided to " + (i.action === "RETRY" ? "retry" : "alert a person") +
+                ", but n8n didn't accept it" + (i.notifyError ? ": " + i.notifyError : ""), i.updatedAt));
+        } else if (i.action === "RETRY") {
+            steps.append(step("done", "refresh", "Decided to retry automatically", "Safe to retry: the failure looks temporary", i.notifiedAt));
+        } else if (i.action === "ESCALATE") {
+            steps.append(step("done", "user", "Sent to a person", "An alert email went out through n8n", i.notifiedAt));
+        } else {
+            steps.append(step("", "clock", "Decision", "Waiting for the diagnosis"));
         }
+
+        const outcome = {
+            RECOVERED: () => step("done", "check-circle", "Fixed automatically", "The retried run succeeded", i.closedAt),
+            RESOLVED: () => step("done", "check", "Resolved by a person", null, i.closedAt),
+            RETRY_REQUESTED: () => step("active", "loader", "Retrying in n8n", "Waiting for the new run to finish"),
+            RETRY_STALE: () => step("serious", "alert", "No result from n8n",
+                "n8n never reported whether the retry worked. Check the execution in n8n, then mark this resolved."),
+            ESCALATED: () => step("serious", "alert", "Waiting for a person", "Fix the cause, then mark it resolved here"),
+            NOTIFY_FAILED: () => step("critical", "alert", "Needs a person", "Check the n8n Result Handler workflow"),
+        }[displayStatus(i)];
+        steps.append(outcome ? outcome() : step("", "clock", "Outcome", "Pending"));
+
+        // Fix + facts
+        $("d-fix").hidden = !i.recommendation;
+        setText("d-recommendation", i.recommendation || "");
+        setText("d-cause", i.rootCause || "Not diagnosed yet.");
+        setText("d-decision", i.decisionReason || "No decision yet.");
+        const note = i.resolutionNote || i.notifyError;
+        $("d-note-wrap").hidden = !note;
+        setText("d-note", note || "");
+
+        const confidence = i.confidence;
+        const bar = $("d-confidence-bar");
+        bar.style.width = confidence === null || confidence === undefined ? "0%" : Math.round(confidence * 100) + "%";
+        bar.parentElement.classList.toggle("low", confidence !== null && confidence !== undefined && confidence < 0.7);
+        setText("d-confidence", percent(confidence));
+        setText("d-source", i.analysisSource === "AI"
+            ? "Analysed by Gemini. Auto-retry needs at least 70%."
+            : i.analysisSource === "RULES"
+                ? "Analysed by built-in rules (AI unavailable or not configured)."
+                : "");
+
+        setText("d-error", i.error || "");
+
+        const links = $("d-links");
+        links.replaceChildren();
+        if (i.executionUrl) {
+            const a = el("a", "btn");
+            a.href = i.executionUrl;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.append(icon("external"), document.createTextNode("Open execution in n8n"));
+            links.append(a);
+        }
+        const raw = el("a", "btn btn-ghost");
+        raw.href = S.API + "/api/incidents/" + i.id;
+        raw.target = "_blank";
+        raw.rel = "noopener";
+        raw.append(icon("file"), document.createTextNode("Raw JSON"));
+        links.append(raw);
+
+        const open = !["RECOVERED", "RESOLVED"].includes(i.status);
+        $("d-actions").hidden = !open;
     }
 
-    // ---------- wiring ----------
-
-    function resetAndLoad() {
-        state.page = 0;
-        load();
-    }
-
-    let searchDebounce;
-    $("f-workflow").addEventListener("input", () => {
-        clearTimeout(searchDebounce);
-        searchDebounce = setTimeout(resetAndLoad, 300);
+    $("drawer-close").addEventListener("click", () => closeDrawer());
+    drawer.addEventListener("click", (event) => { if (event.target === drawer) closeDrawer(); });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && state.openId !== null) closeDrawer();
     });
-    $("f-status").addEventListener("change", resetAndLoad);
-    $("f-severity").addEventListener("change", resetAndLoad);
-    $("refresh-btn").addEventListener("click", load);
-    $("prev").addEventListener("click", () => { if (state.page > 0) { state.page--; load(); } });
-    $("next").addEventListener("click", () => { if (state.page + 1 < state.totalPages) { state.page++; load(); } });
 
-    $("drawer-close").addEventListener("click", closeDrawer);
-    $("drawer").addEventListener("click", (e) => { if (e.target === $("drawer")) closeDrawer(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+    $("d-copy").addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText($("d-error").textContent);
+            toast("Error copied to clipboard");
+        } catch (_) {
+            toast("Couldn't copy. Select the text instead.", "alert");
+        }
+    });
 
-    $("d-resolve").addEventListener("click", () =>
-        act("resolve", { note: $("d-note-input").value.trim() || null }, "Resolving…"));
-    $("d-reprocess").addEventListener("click", () =>
-        act("reprocess", null, "Re-running analysis (can take a few seconds)…"));
+    async function act(button, path, body, done) {
+        const id = state.openId;
+        button.disabled = true;
+        setText("d-message", "Working…");
+        try {
+            await api(`/api/incidents/${id}/${path}`, { method: "POST", body: JSON.stringify(body || {}) });
+            setText("d-message", "");
+            toast(done);
+            await refreshDrawer();
+            refresh();
+        } catch (error) {
+            setText("d-message", error.message);
+        } finally {
+            button.disabled = false;
+        }
+    }
 
-    load();
-    state.timer = setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+    $("d-resolve").addEventListener("click", (e) => {
+        const note = $("d-note-input").value.trim();
+        act(e.currentTarget, "resolve", note ? { note } : {}, "Incident marked resolved");
+    });
+
+    $("d-reprocess").addEventListener("click", (e) => {
+        act(e.currentTarget, "reprocess", {}, "Analysis re-run requested");
+    });
+
+    // ---------------------------------------------------------------- toast
+
+    let toastTimer;
+    function toast(message, iconName) {
+        const t = $("toast");
+        t.replaceChildren(icon(iconName || "check-circle"), document.createTextNode(message));
+        t.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { t.hidden = true; }, 2800);
+    }
+
+    // ---------------------------------------------------------------- boot
+
+    window.addEventListener("hashchange", route);
+    state.view = "";
+    route();
+    refresh();
+    refreshSystem();
+    setInterval(() => { if (!document.hidden) refresh(); }, DATA_EVERY_MS);
+    setInterval(() => { if (!document.hidden) refreshSystem(); }, STATUS_EVERY_MS);
+    setInterval(renderUpdated, 5000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { refresh(); refreshSystem(); } });
 })();

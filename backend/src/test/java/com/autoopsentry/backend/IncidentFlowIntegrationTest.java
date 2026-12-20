@@ -118,7 +118,19 @@ class IncidentFlowIntegrationTest {
                         .content("{\"success\":true,\"note\":\"second run passed\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RECOVERED"))
+                .andExpect(jsonPath("$.retryAttempted").value(true))
                 .andExpect(jsonPath("$.resolutionNote").value("second run passed"));
+
+        // The dashboard's auto-fix numbers and trend reflect it
+        mvc.perform(get("/api/incidents/stats").param("tz", "Asia/Kolkata"))
+                .andExpect(jsonPath("$.autoFix.attempted").value(1))
+                .andExpect(jsonPath("$.autoFix.recovered").value(1))
+                .andExpect(jsonPath("$.autoFix.successRate").value(1.0))
+                .andExpect(jsonPath("$.autoFix.avgRecoverySeconds").isNumber())
+                .andExpect(jsonPath("$.needsAttention").value(0))
+                .andExpect(jsonPath("$.byCategory.TIMEOUT").value(1))
+                .andExpect(jsonPath("$.trend.length()").value(14))
+                .andExpect(jsonPath("$.trend[13].autoFixed").value(1));
 
         // A closed incident cannot be reopened by a late callback
         mvc.perform(post("/api/incidents/{id}/recovery-result", incident.getId())
@@ -210,7 +222,19 @@ class IncidentFlowIntegrationTest {
                 .andExpect(jsonPath("$.total").value(2))
                 .andExpect(jsonPath("$.open").value(1))
                 .andExpect(jsonPath("$.byStatus.RESOLVED").value(1))
-                .andExpect(jsonPath("$.bySeverity.MEDIUM").value(1));
+                .andExpect(jsonPath("$.bySeverity.MEDIUM").value(1))
+                .andExpect(jsonPath("$.autoFix.attempted").value(1))
+                .andExpect(jsonPath("$.autoFix.recovered").value(0))
+                .andExpect(jsonPath("$.autoFix.successRate").value(0.0))
+                .andExpect(jsonPath("$.trend[13].inProgress").value(1))
+                .andExpect(jsonPath("$.trend[13].neededPerson").value(1));
+
+        // System status always answers, whether or not Kafka, the AI engine and n8n are running here
+        mvc.perform(get("/api/system/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.length()").value(4))
+                .andExpect(jsonPath("$.components[0].state").value("UP"))
+                .andExpect(jsonPath("$.overall").isString());
 
         mvc.perform(get("/api/incidents/{id}", 999_999))
                 .andExpect(status().isNotFound());

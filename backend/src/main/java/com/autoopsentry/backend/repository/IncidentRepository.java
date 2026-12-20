@@ -29,4 +29,20 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
 
     @Query("select i.analysisSource, count(i) from Incident i where i.analysisSource is not null group by i.analysisSource")
     List<Object[]> countGroupedByAnalysisSource();
+
+    @Query("select i.category, count(i) from Incident i where i.category is not null group by i.category")
+    List<Object[]> countGroupedByCategory();
+
+    /** Incidents Sentinel tried to fix automatically (RECOVERED ones count even if stored before the flag existed). */
+    @Query("select count(i) from Incident i where i.retryAttempted = true "
+            + "or i.status = com.autoopsentry.backend.model.IncidentStatus.RECOVERED")
+    long countAutoFixAttempts();
+
+    @Query("select i.receivedAt, i.status from Incident i where i.receivedAt >= :since")
+    List<Object[]> findReceivedAtAndStatusSince(Instant since);
+
+    @Query("select i.receivedAt, i.closedAt from Incident i "
+            + "where i.status = com.autoopsentry.backend.model.IncidentStatus.RECOVERED "
+            + "and i.closedAt is not null and i.receivedAt >= :since")
+    List<Object[]> findRecoveryTimesSince(Instant since);
 }

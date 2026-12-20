@@ -103,6 +103,9 @@ public class Incident {
 
     private Instant notifiedAt;
 
+    /** True once n8n was asked to retry this failure automatically (kept even if the retry then failed). */
+    private Boolean retryAttempted;
+
     @Column(length = 1024)
     private String notifyError;
 
@@ -162,7 +165,12 @@ public class Incident {
     public void markNotified() {
         notifiedAt = Instant.now();
         notifyError = null;
-        status = action == RecoveryAction.RETRY ? IncidentStatus.RETRY_REQUESTED : IncidentStatus.ESCALATED;
+        if (action == RecoveryAction.RETRY) {
+            retryAttempted = true;
+            status = IncidentStatus.RETRY_REQUESTED;
+        } else {
+            status = IncidentStatus.ESCALATED;
+        }
     }
 
     public void markNotifyFailed(String reason) {
@@ -225,6 +233,7 @@ public class Incident {
     public RecoveryAction getAction() { return action; }
     public String getDecisionReason() { return decisionReason; }
     public Instant getNotifiedAt() { return notifiedAt; }
+    public boolean isRetryAttempted() { return Boolean.TRUE.equals(retryAttempted); }
     public String getNotifyError() { return notifyError; }
     public Instant getClosedAt() { return closedAt; }
     public String getResolutionNote() { return resolutionNote; }

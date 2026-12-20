@@ -3,125 +3,171 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>AutoOps Sentinel - AI Job Finder</title>
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-
-    <link
-        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-        rel="stylesheet"
-    >
-
+    <title>AutoOps Sentinel · AI Job Finder</title>
+    <script>
+        document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme")
+            || localStorage.getItem("sentinel.theme")
+            || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    </script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f0a93a'/%3E%3Cpath d='M16 26s7-3.5 7-8.75V10.5L16 8l-7 2.5v6.75C9 22.5 16 26 16 26z' fill='none' stroke='%231a1205' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='m12.8 17 2.3 2.3 4.2-4.3' fill='none' stroke='%231a1205' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="dashboard.css">
+    <link rel="stylesheet" href="jobfinder.css">
 </head>
 
 <body>
 
-    <header class="topbar">
+<header class="topbar">
+    <a class="brand" href="dashboard.html">
+        <span class="brand-mark"><svg class="icon"><use href="#i-shield"/></svg></span>
+        <span class="brand-name">AutoOps Sentinel</span>
+    </a>
 
-        <div class="brand">
-            <span class="brand-mark"></span>
-            <span class="brand-name">AutoOps Sentinel</span>
-            <nav class="nav">
-                <a href="dashboard.html">Incidents</a>
-                <a href="index.html" class="active">Job Finder</a>
-            </nav>
-        </div>
+    <nav class="nav" aria-label="Main">
+        <a href="dashboard.html#overview">
+            <svg class="icon"><use href="#i-grid"/></svg><span class="nav-label">Overview</span>
+        </a>
+        <a href="dashboard.html#incidents">
+            <svg class="icon"><use href="#i-list"/></svg><span class="nav-label">Incidents</span>
+        </a>
+        <a href="index.html" aria-current="page">
+            <svg class="icon"><use href="#i-briefcase"/></svg><span class="nav-label">Job Finder</span>
+        </a>
+    </nav>
 
-        <div class="status-pill">
-            <span class="status-dot"></span>
-            <span>AI JOB FINDER</span>
-        </div>
+    <div class="topbar-end">
+        <a class="pill" href="dashboard.html#overview" id="system-pill">
+            <span class="dot" id="system-dot"></span>
+            <span id="system-label">Checking systems…</span>
+        </a>
+        <button class="btn btn-ghost btn-icon" type="button" data-theme-toggle></button>
+    </div>
+</header>
 
-    </header>
+<main class="jf">
 
+    <section class="jf-intro">
+        <span class="eyebrow">Demo workflow · n8n</span>
+        <h1>Find jobs that match your resume</h1>
+        <p class="muted">Upload a PDF and the AI Job Finder workflow reads it and searches for roles that fit.
+            Sentinel watches every run. If something breaks, it works out why, retries what's safe to retry,
+            and emails you the fix for the rest.</p>
+    </section>
 
-    <main class="container">
+    <div class="jf-grid">
 
-        <section class="card">
+        <div class="jf-col">
+        <!-- Upload -->
+        <section class="card jf-upload">
+            <div class="card-body">
+                <ol class="jf-steps" id="jf-steps" aria-label="Progress">
+                    <li class="is-current" data-step="choose"><span>1</span>Choose resume</li>
+                    <li data-step="send"><span>2</span>Run workflow</li>
+                    <li data-step="done"><span>3</span>Results by email</li>
+                </ol>
 
-            <div class="eyebrow">
-                AUTOMATION
+                <div class="dropzone" id="dropzone">
+                    <input type="file" id="resume" accept=".pdf,application/pdf">
+                    <label for="resume">
+                        <span class="dz-icon" id="dz-icon"><svg class="icon"><use href="#i-upload"/></svg></span>
+                        <span class="dz-title" id="file-name">Drop your resume here, or browse</span>
+                        <span class="dz-hint" id="file-meta">PDF, up to 10 MB</span>
+                    </label>
+                </div>
+
+                <button class="btn btn-primary btn-lg btn-block" id="findJobs" type="button">
+                    <svg class="icon"><use href="#i-sparkles"/></svg>Find jobs
+                </button>
+
+                <div class="notice" id="status" role="status" aria-live="polite" hidden></div>
             </div>
-
-            <h1>AI Job Finder</h1>
-
-            <p class="subtitle">
-                Upload your resume and send it to the AI-powered job
-                discovery workflow.
-            </p>
-
-
-            <div class="upload-area">
-
-                <input
-                    type="file"
-                    id="resume"
-                    accept=".pdf"
-                >
-
-                <label for="resume">
-
-                    <span class="upload-icon">＋</span>
-
-                    <span id="file-name">
-                        Choose your resume
-                    </span>
-
-                    <small>
-                        PDF only
-                    </small>
-
-                </label>
-
-            </div>
-
-
-            <button id="findJobs">
-                Find Jobs
-            </button>
-
-
-            <div id="status"></div>
-
-
-            <div class="pipeline">
-
-                <div class="pipeline-title">
-                    SENTINEL MONITORING
-                </div>
-
-                <div class="pipeline-item">
-                    <span class="step-dot"></span>
-                    <span>Resume sent to n8n</span>
-                </div>
-
-                <div class="pipeline-item">
-                    <span class="step-dot"></span>
-                    <span>Workflow execution monitored</span>
-                </div>
-
-                <div class="pipeline-item">
-                    <span class="step-dot"></span>
-                    <span>AI failure analysis enabled</span>
-                </div>
-
-                <div class="pipeline-item">
-                    <span class="step-dot"></span>
-                    <span>Gmail alert on failure</span>
-                </div>
-
-            </div>
-
         </section>
 
-    </main>
+        <!-- This workflow's history -->
+        <section class="card">
+            <div class="card-head">
+                <div>
+                    <h2 class="card-title">Recent failures in this workflow</h2>
+                    <p class="card-sub">What Sentinel caught in "AI Job Finder" and what it did</p>
+                </div>
+            </div>
+            <div class="card-body">
+                <ul class="jf-history" id="jf-history">
+                    <li class="faint">Loading…</li>
+                </ul>
+            </div>
+        </section>
+        </div>
 
+        <!-- Protection -->
+        <aside class="card jf-protect">
+            <div class="card-head">
+                <div>
+                    <h2 class="card-title">Protected by Sentinel</h2>
+                    <p class="card-sub">What happens if this workflow fails</p>
+                </div>
+                <span class="status good"><svg class="icon"><use href="#i-shield"/></svg>Watching</span>
+            </div>
+            <div class="card-body">
+                <ul class="benefits">
+                    <li>
+                        <span class="b-icon"><svg class="icon"><use href="#i-activity"/></svg></span>
+                        <div>
+                            <strong>Every failure is caught</strong>
+                            <span>n8n reports each failed run to Sentinel within seconds, including the node that broke.</span>
+                        </div>
+                    </li>
+                    <li>
+                        <span class="b-icon"><svg class="icon"><use href="#i-sparkles"/></svg></span>
+                        <div>
+                            <strong>AI finds the cause</strong>
+                            <span>Gemini diagnoses the error and its severity. Built-in rules take over if the AI is unavailable.</span>
+                        </div>
+                    </li>
+                    <li>
+                        <span class="b-icon"><svg class="icon"><use href="#i-refresh"/></svg></span>
+                        <div>
+                            <strong>Temporary problems fix themselves</strong>
+                            <span>Timeouts, rate limits and network blips are retried automatically, within safe limits.</span>
+                        </div>
+                    </li>
+                    <li>
+                        <span class="b-icon"><svg class="icon"><use href="#i-inbox"/></svg></span>
+                        <div>
+                            <strong>Everything else comes to you with the fix</strong>
+                            <span>One email with the cause and the recommended fix, instead of a bare stack trace.</span>
+                        </div>
+                    </li>
+                </ul>
 
-    <script src="app.js"></script>
+                <div class="track" id="track">
+                    <div>
+                        <span class="track-value" id="t-fixed">-</span>
+                        <span class="track-label">fixed automatically</span>
+                    </div>
+                    <div>
+                        <span class="track-value" id="t-rate">-</span>
+                        <span class="track-label">auto-fix success</span>
+                    </div>
+                    <div>
+                        <span class="track-value" id="t-mttr">-</span>
+                        <span class="track-label">avg time to recover</span>
+                    </div>
+                </div>
 
+                <a class="btn btn-block" href="dashboard.html#overview">
+                    Open the operations dashboard <svg class="icon"><use href="#i-arrow-right"/></svg>
+                </a>
+            </div>
+        </aside>
+    </div>
+</main>
+
+<footer class="site-foot">
+    <span><svg class="icon"><use href="#i-shield"/></svg>AutoOps Sentinel v2: watches n8n, diagnoses with AI, fixes what is safe to fix</span>
+    <span>Backend <code class="api-base"></code></span>
+</footer>
+
+<script src="ui.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

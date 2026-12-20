@@ -100,6 +100,18 @@ Started the stack next to the existing n8n container and tested Kafka from the c
 
 The original workflows are backed up in `D:\AutopsSentinel\n8n-backup-2026-12-20\`.
 
+### Phase 4: the redesigned UI
+
+| Piece | What it gives you |
+|---|---|
+| Design system (`frontend/styles.css`, `frontend/ui.js`) | Shared look for every page, a light/dark theme toggle (remembered per browser), icons, consistent status colours that always come with an icon and a label |
+| Operations overview (`dashboard.html#overview`) | How many failures need you, and how many Sentinel fixed itself; auto-fix success rate; average time to recover; how every failure was handled (detected → diagnosed → retried → fixed or sent to a person); failures per day for 14 days; what is failing, by category; live health of the backend, Kafka, AI engine and n8n; latest activity |
+| Incidents (`dashboard.html#incidents`) | Quick filters (Needs attention, Auto-fixing, Fixed automatically, Resolved), search, severity filter, paging. Each incident opens a panel with its full story, the fix, root cause, why Sentinel decided what it did, confidence, the n8n error, and Resolve / Re-run actions. Each incident has its own link: `dashboard.html#incident/9` |
+| Job Finder (`index.html`) | Drag-and-drop resume upload with progress steps, and a "Protected by Sentinel" panel with live auto-fix numbers |
+| Backend support | `GET /api/incidents/stats` now also returns `needsAttention`, `byCategory`, `autoFix` and a 14-day `trend` (`?tz=` for your time zone); new `GET /api/system/status` |
+
+Charts have a table view (the table icon), hover tooltips, and work in both themes. Add `?theme=light` or `?theme=dark` to any page URL to force a theme.
+
 ---
 
 ## 3. Architecture
@@ -204,6 +216,7 @@ Expected: `sentinel-kafka`, `sentinel-ai-engine` and `sentinel-backend` are **he
 | What | URL |
 |---|---|
 | Dashboard | http://localhost:3000/dashboard.html |
+| Job Finder | http://localhost:3000/index.html |
 | n8n | http://localhost:5678 |
 | Backend health | http://localhost:8080/actuator/health |
 | AI engine health | http://localhost:5000/health |
@@ -351,13 +364,16 @@ Expected: the `401` is classified as AUTHENTICATION and **ESCALATED**, and you r
 |---|---|
 | `POST /api/events/workflow-failed` | Report a failure (used by n8n) |
 | `GET /api/incidents?status=&severity=&workflow=&open=&page=&size=` | List incidents |
-| `GET /api/incidents/stats` | Counts |
+| `GET /api/incidents/stats?tz=Asia/Kolkata` | Counts, auto-fix figures, 14-day trend (days in the given time zone; UTC if omitted) |
+| `GET /api/system/status` | Health of backend, Kafka, AI engine and n8n (`UP` / `DEGRADED` / `DOWN`) |
 | `GET /api/incidents/{id}` | One incident |
 | `POST /api/incidents/{id}/recovery-result` | `{"success":true,"note":"..."}`, sent by n8n after a retry |
 | `POST /api/incidents/{id}/resolve` | `{"note":"..."}`, close manually |
 | `POST /api/incidents/{id}/reprocess` | Re-run analysis and notification |
 
 ### 8.5 Real cases in the UI
+
+> For a complete click-by-click checklist of every screen, see [UI_TEST_GUIDE.md](UI_TEST_GUIDE.md).
 
 Keep these three tabs open:
 
@@ -372,7 +388,7 @@ Keep these three tabs open:
 
 | Where | Expected |
 |---|---|
-| Dashboard | New incident "Sentinel - Auto-Fix Demo": *Analyzing → Retry requested → **Recovered***. Click it: category *timeout*, note "Retried execution #X automatically; the new run #Y succeeded." |
+| Dashboard | **Overview:** *Fixed automatically* goes up by one and the newest *Latest activity* entry shows a green **Auto-fixed**. **Incidents:** the "Sentinel - Auto-Fix Demo" row goes *Analyzing → Auto-fixing → **Auto-fixed***. Click it: the panel shows Failure detected → Diagnosed as timeout → Decided to retry automatically → **Fixed automatically**, with the note "Retried execution #X automatically; the new run #Y succeeded." |
 | n8n Executions | Demo (error) → Error Handler → AI Result Handler → Demo in mode **retry** (success) |
 | Inbox | **"✅ Auto-fixed: Sentinel - Auto-Fix Demo recovered"** |
 
@@ -385,7 +401,7 @@ Keep these three tabs open:
 
 | Where | Expected |
 |---|---|
-| Dashboard | working_1 incident, category *not found*, action **ESCALATE**, status **Escalated** |
+| Dashboard | The *Needs your attention* number goes up by one. The working_1 incident shows **Needs attention** with decision *Sent to a person*; its panel shows the fix under **How to fix it** |
 | Inbox | **"🚨 working_1 failed - action needed"** with the error, the root cause, "How to fix it" (correct the URL), and an **Open execution in n8n** button |
 
 3. **Important:** set the schedule back to daily (01:54) and Publish, or you will get an email every minute.
@@ -394,8 +410,8 @@ Keep these three tabs open:
 
 #### Case 3: your real app, the AI Job Finder
 
-1. Open `frontend/index.html` in the browser (or click **Job Finder** in the dashboard menu).
-2. Upload a PDF resume and click **Find Jobs**.
+1. Open http://localhost:3000/index.html (or click **Job Finder** in the top menu).
+2. Drop a PDF resume on the upload box (or click it to browse) and click **Find jobs**. The steps above the box move from *Choose resume* to *Run workflow* to *Results by email*.
 
 | Outcome | Expected |
 |---|---|
@@ -407,19 +423,22 @@ Keep these three tabs open:
 
 | Action | How | Expected |
 |---|---|---|
-| Filter | Status = *Escalated*, Severity = *High*, or search "Auto-Fix" | Table updates |
-| Details | Click any row | Root cause, recommendation, decision reason, confidence, timeline, full error, n8n link |
-| Mark resolved | Open an open incident (e.g. **#5 "My Test"**, stuck at *Retry requested* from an early test), add a note, click **Mark resolved** | Status **Resolved**; the *Open* counter drops |
+| Review what needs you | On the overview, click **Review incidents** | Incidents opens on the *Needs attention* filter |
+| Filter | Click *Fixed automatically*, pick Severity = *High*, or search "Auto-Fix" | Table updates |
+| Details | Click any row (or press Enter on it) | Panel with the story, how to fix it, root cause, decision reason, confidence, the n8n error (with **Copy**) and **Open execution in n8n**. Escape closes it |
+| Mark resolved | Open an open incident (e.g. **#5 "My Test"**, stuck at *Auto-fixing* from an early test), add a note, click **Mark resolved** | Status **Resolved**; the *Needs your attention* count updates |
 | Re-run analysis | Open an incident analysed by *Built-in rules*, click **Re-run analysis** | New AI diagnosis and a new email |
+| Charts as tables | Click the table icon on *Failures per day* or *What is failing* | The same numbers as a table |
+| Theme | Click the sun/moon icon in the top bar | Switches light/dark on every page |
 
 ### 8.6 Resilience tests
 
 | Test | Command | Expected in the UI |
 |---|---|---|
-| AI engine down | `docker stop sentinel-ai-engine`, then run Case 1 | Incident shows "Built-in rules (AI unavailable)" and is **still auto-fixed**. Afterwards: `docker start sentinel-ai-engine` |
-| Kafka down | `docker stop sentinel-kafka`, then report a failure (8.4) | **503** "event queue is unavailable" within about 10s. Afterwards: `docker start sentinel-kafka` |
-| n8n down | `docker stop n8n`, then send a Kafka event (8.3) | Incident **Notify failed**. Run `docker start n8n`, then **Re-run analysis**; the incident moves on and the email is sent |
-| Backend down | `docker stop sentinel-backend` | Dashboard pill **OFFLINE**; `docker start sentinel-backend` brings it back to **LIVE** |
+| AI engine down | `docker stop sentinel-ai-engine`, then run Case 1 | *System health* shows AI engine **Degraded**; the incident says "Analysed by built-in rules" and is **still auto-fixed**. Afterwards: `docker start sentinel-ai-engine` |
+| Kafka down | `docker stop sentinel-kafka`, then report a failure (8.4) | Top-bar pill turns red "Down: Kafka"; reporting returns **503** "event queue is unavailable" within about 10s. Afterwards: `docker start sentinel-kafka` |
+| n8n down | `docker stop n8n`, then send a Kafka event (8.3) | *System health* shows n8n **Down**; the incident shows **Delivery failed**. Run `docker start n8n`, then **Re-run analysis**; the incident moves on and the email is sent |
+| Backend down | `docker stop sentinel-backend` | Red banner "Can't reach the Sentinel backend"; the last data stays on screen. `docker start sentinel-backend` clears it within 10 seconds |
 
 ---
 

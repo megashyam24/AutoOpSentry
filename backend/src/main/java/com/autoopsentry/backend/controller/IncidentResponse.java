@@ -26,6 +26,7 @@ public record IncidentResponse(
         Double confidence,
         AnalysisSource analysisSource,
         RecoveryAction action,
+        boolean retryAttempted,
         String decisionReason,
         String notifyError,
         String resolutionNote,
@@ -40,7 +41,7 @@ public record IncidentResponse(
                 i.getId(), i.getExecutionId(), i.getWorkflow(), i.getWorkflowId(), i.getNode(), i.getError(),
                 i.getExecutionUrl(), i.getStatus(), i.getSeverity(), i.getCategory(), i.getRootCause(),
                 i.getRecommendation(), i.getRecoverable(), i.getConfidence(), i.getAnalysisSource(), i.getAction(),
-                i.getDecisionReason(), i.getNotifyError(), i.getResolutionNote(), i.getOccurredAt(),
+                i.isRetryAttempted() || i.getStatus() == IncidentStatus.RECOVERED, i.getDecisionReason(), i.getNotifyError(), i.getResolutionNote(), i.getOccurredAt(),
                 i.getReceivedAt(), i.getNotifiedAt(), i.getClosedAt(), i.getUpdatedAt());
     }
 }
