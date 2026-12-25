@@ -154,6 +154,47 @@ Open any **Needs attention** incident analysed by *Rules* and click **Re-run ana
 
 - [ ] A toast says "Analysis re-run requested". Within a few seconds the panel refreshes, usually with an AI diagnosis, and a new email arrives.
 
+### 5d. The AI learns from your fix (RAG)
+
+Do this after **5b**, so *Guide Test* is resolved with your note. Wait one minute (the AI engine
+refreshes its history every 60 seconds), then report the same kind of failure from another workflow:
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8080/api/events/workflow-failed -ContentType "application/json" -Body '{"workflow":"Guide Test 2","executionId":"guide-2","node":"Send email","error":"401 Unauthorized: invalid_grant"}'
+```
+
+Open the *Guide Test 2* incident.
+
+- [ ] The *Diagnosed* step says "using N similar past incident(s)".
+- [ ] **How to fix it** names your incident, e.g. "Same as incident #N: Reconnected the Gmail credential".
+- [ ] **Similar past incidents the AI used** lists *Guide Test* with "Fixed by a person: Reconnected the Gmail credential". Clicking it opens that incident.
+
+### 5e. Investigate with the AI agent
+
+Open the *Guide Test 2* incident (still **Needs attention**).
+
+1. In **AI investigation**, click **Investigate with AI**. The button shows "Investigating…" for 5 to 30 seconds.
+
+- [ ] A toast says "Investigation done".
+- [ ] The answer has four parts: *What happened*, *Evidence* (naming incidents as #N), *What to do*, *Retry*.
+- [ ] *Retry* says no retry was requested because authentication failures need a change.
+- [ ] **Steps the agent took** opens a list of tool calls, for example *Read incident details*, *Looked up similar fixed incidents*, *Checked the retry rules*, each with its arguments and result.
+- [ ] The incident is still **Needs attention**: nothing was retried.
+
+Now an incident the rules may retry. Open a *Sentinel - Auto-Fix Demo* incident that **Needs attention**
+(a timeout) and click **Investigate with AI**.
+
+- [ ] If that node had fewer than 3 retries in the last hour, a green note says the agent asked for a retry and the rules allowed it. The status moves to **Auto-fixing**, then **Auto-fixed**, and *Why Sentinel decided this* starts with "Retry requested by AI investigation".
+- [ ] If it had 3 already, *Retry* explains the retry budget is used up and nothing changes. Try again after an hour.
+
+The rules can't be skipped, even directly (Command Prompt; use the *Guide Test 2* incident number):
+
+```cmd
+curl.exe -X POST http://localhost:8080/api/incidents/<N>/retry
+```
+
+- [ ] The answer is HTTP **409** with `"reason":"Authentication failures do not fix themselves on retry"`.
+
 ---
 
 ## 6. Job Finder page
@@ -207,14 +248,14 @@ cd D:\AutopsSentinel\AutoOpSentry\backend
 .\mvnw test
 ```
 
-- [ ] `Tests run: 32, Failures: 0, Errors: 0`. Error lines in the log are expected: some tests simulate Kafka and n8n being down.
+- [ ] `Tests run: 40, Failures: 0, Errors: 0`. Error lines in the log are expected: some tests simulate Kafka and n8n being down.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\ai-engine
 python -m pytest -q
 ```
 
-- [ ] `16 passed`
+- [ ] `40 passed` (install the test tools first with `pip install -r requirements-dev.txt`)
 
 ---
 

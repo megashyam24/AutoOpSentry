@@ -121,6 +121,18 @@ Charts have a table view (the table icon), hover tooltips, and work in both them
 | Complete "needs attention" | One definition everywhere: escalated, alert not delivered to n8n, or a retry n8n never reported on within 10 minutes. The count, the overview breakdown and the *Needs attention* filter (`attention=true`) all use it |
 | Release | Version 2.0.0, [CHANGELOG.md](CHANGELOG.md), tag `v2.0.0` |
 
+### Phase 6: release 2.1.0, the AI features
+
+Built one feature at a time, each tested and committed separately. [LEARN.md](LEARN.md) explains each
+one (what, which files, why, and interview questions).
+
+| Feature | What it gives you |
+|---|---|
+| LangChain pipeline | The diagnosis is prompt → Gemini → structured output, built with LangChain; same model fallback. Plus a 15-second wait before an automatic retry, so a short outage can clear |
+| RAG: similar past incidents | Before diagnosing, the engine finds fixed incidents that look like this failure and gives Gemini what fixed them. The recommendation names the proven fix, and the detail panel lists the incidents used. Every resolution note you write teaches it |
+| AI agent | **Investigate with AI** in the detail panel: an agent picks tools to read the incident, search history, find similar fixes, check the retry rules and, if allowed, request a retry. Every step is shown. The backend applies the same retry guards again, so the agent can't bypass them |
+| Release | Version 2.1.0, [CHANGELOG.md](CHANGELOG.md), tag `v2.1.0` |
+
 ---
 
 ## 3. Architecture
@@ -268,7 +280,7 @@ To redeploy or rebuild the workflows, see [n8n/README.md](n8n/README.md).
 
 ### 8.1 Automated tests
 
-**Backend:** expect **32 tests, BUILD SUCCESS**.
+**Backend:** expect **40 tests, BUILD SUCCESS**.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\backend
@@ -277,11 +289,11 @@ cd D:\AutopsSentinel\AutoOpSentry\backend
 
 In PowerShell the `.\` is required. In Command Prompt, `mvnw test` also works.
 
-**AI engine:** expect **16 passed**.
+**AI engine:** expect **40 passed**.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\ai-engine
-pip install pytest
+pip install -r requirements-dev.txt
 python -m pytest tests
 ```
 
@@ -440,6 +452,29 @@ Keep these three tabs open:
 | Charts as tables | Click the table icon on *Failures per day* or *What is failing* | The same numbers as a table |
 | Theme | Click the sun/moon icon in the top bar | Switches light/dark on every page |
 
+#### Case 5: similar past incidents (RAG)
+
+1. Open an escalated incident, e.g. a Gmail `401` one, write a note saying what you changed
+   ("Reconnected the Gmail credential in n8n, then re-ran the workflow") and click **Mark resolved**.
+2. Wait a minute (the AI engine refreshes its history every 60 seconds), then cause a similar failure
+   in another workflow.
+3. Open the new incident. **How to fix it** starts with "Same as incident #…" and repeats your note,
+   and **Similar past incidents the AI used** lists the incident you resolved, with your note.
+
+#### Case 6: investigate with the AI agent
+
+1. Open an escalated incident and click **Investigate with AI**. It takes 5 to 30 seconds.
+2. The answer has *What happened*, *Evidence*, *What to do* and *Retry*. Open **Steps the agent took**
+   to see every tool it called, with arguments and results.
+3. For a failure that needs a change (credentials, configuration, code) the agent checks the retry
+   rules, sees they refuse, and does not retry.
+4. For a temporary failure (e.g. a *Sentinel - Auto-Fix Demo* timeout) whose retry budget has freed
+   up (fewer than 3 retries on that node in the last hour), the agent requests a retry. A green note
+   says the rules allowed it, the incident moves to *Auto-fixing*, then *Fixed automatically*. Its
+   decision reason starts with "Retry requested by AI investigation".
+5. Try to force it: `curl -X POST http://localhost:8080/api/incidents/<id of a 401 incident>/retry`
+   answers **409** with the reason, and nothing is sent to n8n.
+
 ### 8.6 Resilience tests
 
 | Test | Command | Expected in the UI |
@@ -505,8 +540,8 @@ Checks performed on this machine:
 
 | Check | Result |
 |---|---|
-| Backend unit + integration tests | 32 passed |
-| AI engine tests | 16 passed |
+| Backend unit + integration tests | 40 passed |
+| AI engine tests | 40 passed |
 | Kafka topics, partitions, consumer group | OK |
 | Malformed Kafka messages → DLT with reason | OK |
 | Webhook 202 / 400 / 503 (Kafka down) / 404 | OK |
@@ -516,3 +551,7 @@ Checks performed on this machine:
 | Retry with no n8n result after 10 min counts as needs attention | OK |
 | Escalation path (401) → "🚨 action needed" email | OK |
 | **Auto-fix end to end**: demo #217 failed → retried as #220 → succeeded → incident RECOVERED → "✅ Auto-fixed" email | OK |
+| LangChain diagnosis with the real API; model fallback; 15 s retry delay (incident #51 recovered with a single incident) | OK |
+| **RAG feedback loop**: #52 (Gmail 401) resolved with a note → a minute later #53 (another workflow, 401) used #52 and recommended "Same as incident #52: …" | OK |
+| **Agent refuses**: #53 (authentication) and #46 (configuration) → rules checked, no retry; #49 while the budget was used up → no retry; forced `POST /retry` → 409 | OK |
+| **Agent retries**: #49 (timeout) once the budget freed up → rules allowed → n8n re-ran execution #269 as #283 → incident RECOVERED | OK |

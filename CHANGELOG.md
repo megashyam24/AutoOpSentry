@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.1.0 (2026-12-25)
+
+The AI release: diagnoses learn from past fixes, and an AI agent can investigate an incident and
+retry it within the same safety rules. How each feature works is explained in `LEARN.md`.
+
+### LangChain pipeline
+- The AI engine's diagnosis is a LangChain pipeline: prompt template → Gemini chat model →
+  structured output in JSON-schema mode. Model fallback and quota cooldowns work as before.
+- The backend waits 15 seconds (`sentinel.recovery.retry-delay`) before asking n8n to retry a
+  temporary failure, so a short outage has time to clear. The dashboard shows "Retry scheduled".
+
+### Similar past incidents (RAG)
+- Before diagnosing, the engine finds closed incidents with a known fix that look like the new
+  failure (Gemini embeddings, cached on disk; similarity ≥ 0.75) and gives Gemini what fixed them.
+  Recommendations name the proven fix, e.g. "Same as incident #52: …".
+- New `GET /api/incidents/knowledge`. Incidents record which similar incidents were used, and the
+  detail panel lists them with how each was fixed.
+- Retrieval never blocks a diagnosis; its state is in the engine's `/health`.
+
+### AI agent
+- "Investigate with AI" in the incident detail panel: an agent chooses tools (incident details,
+  incident search, similar fixed incidents, retry-rule check, request retry) and reports what
+  happened, the evidence, what to do and whether it retried. Every tool call is shown.
+- New `GET /api/incidents/{id}/retry-check` and `POST /api/incidents/{id}/retry`. The backend
+  applies the automatic-retry guards again for every caller and refuses with the reason (`409`) if
+  any fails. The agent may only retry the incident under investigation, once.
+- At most 6 tool calls and 40 seconds per investigation; the same Gemini model fallback.
+
 ## 2.0.0 (2026-12-25)
 
 The first complete release of AutoOps Sentinel: every failed n8n workflow is caught, diagnosed,

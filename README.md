@@ -23,7 +23,8 @@ AutoOpsentry doesn't just report failures — it acts as a **self-healing layer*
    ▼
  Kafka consumer → WorkflowOrchestrator
    1. Detect    record an incident (duplicates of an execution are ignored)
-   2. Diagnose  AI engine (Flask + Gemini, :5000), falls back to built-in rules if it is unreachable
+   2. Diagnose  AI engine (Flask + LangChain + Gemini, :5000), given similar fixed incidents (RAG);
+                falls back to built-in rules if it is unreachable
    3. Decide    RecoveryPolicy → RETRY or ESCALATE
    4. Notify    POST to n8n webhook autoops-ai-result
    ▼
@@ -31,11 +32,25 @@ AutoOpsentry doesn't just report failures — it acts as a **self-healing layer*
    5. Verify    n8n posts the retry outcome to recoveryCallbackUrl → RECOVERED / ESCALATED
 
  Dashboard (:3000, or open frontend/dashboard.html) reads /api/incidents
+   "Investigate with AI" → AI agent with tools; it may request a retry, and the same guards decide
 ```
+
+### AI features (2.1.0)
+
+- **LangChain pipeline**: the diagnosis is prompt → Gemini → structured output, with model fallback.
+- **RAG**: before diagnosing, the engine retrieves closed incidents with a known fix that look like
+  this failure (Gemini embeddings, similarity ≥ 0.75) and gives Gemini what fixed them. Every
+  resolution note you write improves later diagnoses.
+- **AI agent**: from an incident's detail panel, an agent investigates using tools (incident
+  details, search, similar fixes, retry-rule check, request retry) and shows every step. A retry it
+  asks for goes through the same guards below, checked by the backend.
+
+See [LEARN.md](LEARN.md) for how each works and why.
 
 ### When does Sentinel auto-retry?
 
-Only when **every** guard passes; otherwise a person is alerted:
+Only when **every** guard passes; otherwise a person is alerted. The same guards apply to a retry
+requested by the AI agent or through `POST /api/incidents/{id}/retry`:
 
 | Guard | Why |
 |---|---|
@@ -85,8 +100,8 @@ Without `GEMINI_API_KEY` everything still works: the AI engine answers 503 and t
 ### Tests
 
 ```bash
-cd backend && ./mvnw test                                   # 32 tests
-cd ai-engine && pip install -r requirements-dev.txt && pytest
+cd backend && ./mvnw test                                   # 40 tests
+cd ai-engine && pip install -r requirements-dev.txt && pytest   # 40 tests
 ```
 
 ---
@@ -108,6 +123,10 @@ Backend settings live in [`backend/src/main/resources/application.properties`](b
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | H2 file in `backend/data/` (PostgreSQL driver included) |
 
 AI engine: `GEMINI_API_KEY`, `GEMINI_MODEL` (one model or a comma-separated list tried in order when a model is out of quota or overloaded; default `gemini-3.5-flash-lite,gemini-3.1-flash-lite`), `PORT`, `LOG_LEVEL`.
+
+Similar-incident retrieval (RAG): `SENTINEL_BACKEND_URL` (where to read history, default `http://localhost:8080`), `RAG_ENABLED` (`true`), `RAG_TOP_K` (`3`), `RAG_MIN_SIMILARITY` (`0.75`), `RAG_REFRESH_SECONDS` (`60`), `EMBEDDING_MODEL` (`gemini-embedding-001`), `EMBEDDING_CACHE_PATH` (`data/embeddings.json`).
+
+AI agent: `AGENT_MAX_TOOL_CALLS` (`6`), `AGENT_DEADLINE_SECONDS` (`40`).
 
 ---
 
@@ -173,5 +192,9 @@ Branch on `{{ $json.body.action }}`:
 | POST | `/api/incidents/{id}/recovery-result` | `{"success": bool, "note": "..."}` from n8n after a retry |
 | POST | `/api/incidents/{id}/resolve` | `{"note": "..."}`: close it manually |
 | POST | `/api/incidents/{id}/reprocess` | Re-run analysis and notification |
+| GET | `/api/incidents/knowledge?limit=` | Closed incidents with a known fix (what RAG retrieves from) |
+| GET | `/api/incidents/{id}/retry-check` | Would the guards allow a retry now, and why (changes nothing) |
+| POST | `/api/incidents/{id}/retry` | `{"requestedBy": "...", "reason": "..."}`: retry an escalated incident if every guard passes; `409` with the reason otherwise |
+| POST | `/api/incidents/{id}/investigate` | Run the AI agent: its answer and every tool call |
 
-Errors use RFC 9457 problem JSON (`400` invalid input, `404` unknown incident, `409` incident already closed, `503` Kafka unavailable).
+Errors use RFC 9457 problem JSON (`400` invalid input, `404` unknown incident, `409` incident already closed or retry refused by the guards, `503` Kafka or the AI investigation unavailable).
