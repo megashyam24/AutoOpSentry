@@ -103,6 +103,7 @@ Backend settings live in [`backend/src/main/resources/application.properties`](b
 | `sentinel.recovery.min-confidence` | `SENTINEL_RECOVERY_MIN_CONFIDENCE` | `0.7` |
 | `sentinel.recovery.max-retries-per-window` | `SENTINEL_RECOVERY_MAX_RETRIES_PER_WINDOW` | `3` |
 | `sentinel.recovery.window` | `SENTINEL_RECOVERY_WINDOW` | `1h` |
+| `sentinel.recovery.retry-delay` | `SENTINEL_RECOVERY_RETRY_DELAY` | `15s` (wait before asking n8n to retry, so a short outage can clear) |
 | `spring.kafka.bootstrap-servers` | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | H2 file in `backend/data/` (PostgreSQL driver included) |
 

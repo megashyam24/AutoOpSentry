@@ -20,7 +20,7 @@ public final class TestProperties {
                 new SentinelProperties.Topics("workflow-failed", "workflow-failed.DLT", 1),
                 new SentinelProperties.AiEngine(baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(1), 2, Duration.ZERO),
                 new SentinelProperties.N8n("http://n8n.test/webhook/autoops-ai-result", Duration.ofSeconds(1)),
-                new SentinelProperties.Recovery(0.7, 3, Duration.ofHours(1)),
+                new SentinelProperties.Recovery(0.7, 3, Duration.ofHours(1), Duration.ZERO),
                 new SentinelProperties.Cors(List.of("*")));
     }
 }

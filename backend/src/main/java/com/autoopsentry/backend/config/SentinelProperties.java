@@ -44,7 +44,9 @@ public record SentinelProperties(
             @DefaultValue("0.7") double minConfidence,
             /* How many similar failures (same workflow + node) may be auto-retried per window. */
             @DefaultValue("3") int maxRetriesPerWindow,
-            @DefaultValue("1h") Duration window) {
+            @DefaultValue("1h") Duration window,
+            /* Wait this long before asking n8n to retry, so a short outage has time to clear (0 = at once). */
+            @DefaultValue("15s") Duration retryDelay) {
     }
 
     public record Cors(@DefaultValue("*") List<String> allowedOrigins) {

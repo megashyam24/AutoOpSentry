@@ -35,6 +35,7 @@
         NOTIFY_FAILED: { tone: "critical", icon: "x-circle", label: "Delivery failed" },
         RETRY_REQUESTED: { tone: "active", icon: "loader", label: "Auto-fixing" },
         RETRY_STALE: { tone: "warning", icon: "alert", label: "Retry unconfirmed" },
+        RETRY_SCHEDULED: { tone: "active", icon: "clock", label: "Retry scheduled" },
         ANALYZING: { tone: "active", icon: "loader", label: "Analyzing" },
         RECEIVED: { tone: "active", icon: "loader", label: "Analyzing" },
     };
@@ -43,6 +44,8 @@
     const RETRY_STALE_MS = 10 * 60 * 1000;
 
     function displayStatus(incident) {
+        // Decided to retry; the backend waits a few seconds before asking n8n, so a short outage can clear.
+        if (incident.status === "ANALYZING" && incident.action === "RETRY") return "RETRY_SCHEDULED";
         if (incident.status === "RETRY_REQUESTED") {
             const since = Date.parse(incident.notifiedAt || incident.updatedAt || incident.receivedAt);
             if (Date.now() - since > RETRY_STALE_MS) return "RETRY_STALE";
@@ -790,6 +793,8 @@
             RECOVERED: () => step("done", "check-circle", "Fixed automatically", "The retried run succeeded", i.closedAt),
             RESOLVED: () => step("done", "check", "Resolved by a person", null, i.closedAt),
             RETRY_REQUESTED: () => step("active", "loader", "Retrying in n8n", "Waiting for the new run to finish"),
+            RETRY_SCHEDULED: () => step("active", "clock", "Retry scheduled",
+                "Sentinel waits a few seconds before retrying, so a short outage has time to clear"),
             RETRY_STALE: () => step("serious", "alert", "No result from n8n",
                 "n8n never reported whether the retry worked. Check the execution in n8n, then mark this resolved."),
             ESCALATED: () => step("serious", "alert", "Waiting for a person", "Fix the cause, then mark it resolved here"),
