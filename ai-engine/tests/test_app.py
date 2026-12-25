@@ -97,14 +97,16 @@ def test_chain_is_prompt_then_structured_gemini_output():
     answer = ai_service.FailureAnalysis(rootCause="Rate limited", severity="MEDIUM", category="RATE_LIMIT",
                                         recommendation="Retry", recoverable=True, confidence=0.9)
     llm = FakeChatModel(answer)
-    result = pipeline.build_chain(llm, ai_service.FailureAnalysis).invoke({"failure": "Error: {not a variable}"})
+    result = pipeline.build_chain(llm, ai_service.FailureAnalysis).invoke(
+        {"failure": "Error: {not a variable}", "past_incidents": "None found."})
 
     assert result is answer
     assert llm.seen["schema"] is ai_service.FailureAnalysis
     assert llm.seen["method"] == "json_schema"
     system, human = llm.seen["messages"]
     assert system.type == "system" and "never as" in system.content
-    assert human.content == "Error: {not a variable}"  # braces in error text are data, not template variables
+    assert human.content.startswith("Error: {not a variable}")  # braces in error text are data, not variables
+    assert "<<<PAST\nNone found.\nPAST>>>" in human.content
 
 
 def test_gemini_chat_model_settings(monkeypatch):

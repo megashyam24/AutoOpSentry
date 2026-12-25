@@ -42,6 +42,11 @@ services:
     env_file:
       - path: ./ai-engine/.env
         required: false
+    environment:
+      # Where to read past incidents for similar-incident retrieval (RAG)
+      SENTINEL_BACKEND_URL: http://backend:8080
+    volumes:
+      - ai-engine-data:/data
     ports:
       - "5000:5000"
 
@@ -89,4 +94,5 @@ services:
 volumes:
   kafka-data:
   backend-data:
+  ai-engine-data:
   n8n-data:

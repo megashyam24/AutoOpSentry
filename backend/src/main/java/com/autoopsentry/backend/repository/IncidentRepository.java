@@ -15,6 +15,12 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
 
     Optional<Incident> findByExecutionId(String executionId);
 
+    /** Closed incidents whose fix is known: recovered by a retry, or resolved by a person with a note. */
+    @Query("select i from Incident i where i.analysisSource is not null and (i.status = com.autoopsentry.backend.model.IncidentStatus.RECOVERED "
+            + "or (i.status = com.autoopsentry.backend.model.IncidentStatus.RESOLVED and i.resolutionNote is not null and trim(i.resolutionNote) <> '')) "
+            + "order by i.closedAt desc")
+    java.util.List<Incident> findKnowledge(org.springframework.data.domain.Pageable pageable);
+
     /** Automatic retries already requested for the same workflow and node since a moment, other than the given incident. */
     long countByWorkflowAndNodeAndActionAndReceivedAtAfterAndIdNot(
             String workflow, String node, RecoveryAction action, Instant since, Long id);

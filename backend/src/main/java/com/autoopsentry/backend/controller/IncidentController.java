@@ -60,6 +60,12 @@ public class IncidentController {
         return PageResponse.of(result.map(IncidentResponse::from));
     }
 
+    /** Closed incidents and what fixed them, for the AI engine's retrieval of similar past incidents. */
+    @GetMapping("/knowledge")
+    public List<KnowledgeEntry> knowledge(@RequestParam(defaultValue = "500") int limit) {
+        return incidents.knowledge(limit).stream().map(KnowledgeEntry::from).toList();
+    }
+
     /** @param tz IANA time zone of the viewer (e.g. Asia/Kolkata) for the daily trend; UTC if absent or unknown */
     @GetMapping("/stats")
     public IncidentService.Stats stats(@RequestParam(required = false) String tz) {

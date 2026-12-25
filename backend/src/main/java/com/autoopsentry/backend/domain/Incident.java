@@ -89,6 +89,10 @@ public class Incident {
 
     private Double confidence;
 
+    /* Comma-separated ids of the past incidents the AI drew on (RAG context). */
+    @Column(length = 255)
+    private String similarIncidentIds;
+
     @Enumerated(EnumType.STRING)
     @Column(length = 16)
     private AnalysisSource analysisSource;
@@ -150,6 +154,8 @@ public class Incident {
         recoverable = analysis.recoverable();
         confidence = analysis.confidence();
         analysisSource = analysis.source();
+        similarIncidentIds = analysis.similarIncidentIds().isEmpty() ? null
+                : String.join(",", analysis.similarIncidentIds().stream().map(String::valueOf).toList());
         action = decision.action();
         decisionReason = truncate(decision.reason(), 1024);
     }
@@ -159,7 +165,16 @@ public class Incident {
             return null;
         }
         return new AiAnalysis(rootCause, severity, category, recommendation,
-                Boolean.TRUE.equals(recoverable), confidence == null ? 0.0 : confidence, analysisSource);
+                Boolean.TRUE.equals(recoverable), confidence == null ? 0.0 : confidence, analysisSource,
+                getSimilarIncidentIds());
+    }
+
+    public java.util.List<Long> getSimilarIncidentIds() {
+        if (similarIncidentIds == null || similarIncidentIds.isBlank()) {
+            return java.util.List.of();
+        }
+        return java.util.Arrays.stream(similarIncidentIds.split(",")).map(String::strip)
+                .filter(s -> !s.isEmpty()).map(Long::valueOf).toList();
     }
 
     public void markNotified() {

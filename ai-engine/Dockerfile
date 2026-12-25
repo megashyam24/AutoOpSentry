@@ -5,7 +5,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 COPY services ./services
-RUN useradd --system --create-home --uid 1001 sentinel
+RUN useradd --system --create-home --uid 1001 sentinel \
+ && mkdir /data && chown sentinel /data
+# Embedding cache for similar-incident retrieval; mount a volume here to keep it across restarts
+ENV EMBEDDING_CACHE_PATH=/data/embeddings.json
 USER sentinel
 EXPOSE 5000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \

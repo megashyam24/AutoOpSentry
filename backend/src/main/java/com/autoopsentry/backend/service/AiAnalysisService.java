@@ -105,7 +105,21 @@ public class AiAnalysisService {
                 text(analysis, "recommendation"),
                 recoverable.isBoolean() ? recoverable.booleanValue() : category.isTransient(),
                 analysis.path("confidence").asDouble(0.0),
-                AnalysisSource.AI);
+                AnalysisSource.AI,
+                similarIncidentIds(root.path("similarIncidents")));
+    }
+
+    private static java.util.List<Long> similarIncidentIds(JsonNode similar) {
+        java.util.List<Long> ids = new java.util.ArrayList<>();
+        if (similar.isArray()) {
+            for (JsonNode item : similar) {
+                JsonNode id = item.path("id");
+                if (id.isIntegralNumber() && ids.size() < 10) {
+                    ids.add(id.longValue());
+                }
+            }
+        }
+        return ids;
     }
 
     private static String text(JsonNode node, String field) {

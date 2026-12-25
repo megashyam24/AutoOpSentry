@@ -221,6 +221,39 @@ class IncidentFlowIntegrationTest {
     }
 
     @Test
+    void knowledgeHoldsOnlyClosedIncidentsWithAKnownFixAndSimilarIdsAreStored() throws Exception {
+        AiAnalysis withContext = new AiAnalysis("Upstream timed out", Severity.MEDIUM, FailureCategory.TIMEOUT,
+                "Retry", true, 0.9, AnalysisSource.AI, java.util.List.of(3L, 1L));
+        when(aiAnalysis.analyze(any())).thenReturn(withContext, BAD_CREDENTIALS, BAD_CREDENTIALS, BAD_CREDENTIALS);
+        orchestrator.handleWorkflowFailure(event("recovered", "timeout"));
+        orchestrator.handleWorkflowFailure(event("resolved-with-note", "401"));
+        orchestrator.handleWorkflowFailure(event("resolved-without-note", "401"));
+        orchestrator.handleWorkflowFailure(event("still-open", "401"));
+        long recovered = repository.findByExecutionId("recovered").orElseThrow().getId();
+        long withNote = repository.findByExecutionId("resolved-with-note").orElseThrow().getId();
+        long withoutNote = repository.findByExecutionId("resolved-without-note").orElseThrow().getId();
+
+        mvc.perform(post("/api/incidents/{id}/recovery-result", recovered)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"success\":true}"));
+        mvc.perform(post("/api/incidents/{id}/resolve", withNote)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Reconnected the Gmail credential\"}"));
+        mvc.perform(post("/api/incidents/{id}/resolve", withoutNote)
+                .contentType(MediaType.APPLICATION_JSON).content("{}"));
+
+        mvc.perform(get("/api/incidents/knowledge"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.containsInAnyOrder((int) recovered, (int) withNote)))
+                .andExpect(jsonPath("$[?(@.id == " + withNote + ")].fix").value("Resolved by a person: Reconnected the Gmail credential"))
+                .andExpect(jsonPath("$[?(@.id == " + recovered + ")].fix",
+                        org.hamcrest.Matchers.contains(org.hamcrest.Matchers.startsWith("Re-running the execution automatically fixed it"))));
+
+        // The past incidents the AI drew on are kept with the diagnosis
+        mvc.perform(get("/api/incidents/{id}", recovered))
+                .andExpect(jsonPath("$.similarIncidentIds", org.hamcrest.Matchers.contains(3, 1)));
+    }
+
+    @Test
     void listsFiltersAndCounts() throws Exception {
         when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT, BAD_CREDENTIALS);
         orchestrator.handleWorkflowFailure(event("a", "timeout"));

@@ -25,6 +25,7 @@ public record IncidentResponse(
         Boolean recoverable,
         Double confidence,
         AnalysisSource analysisSource,
+        java.util.List<Long> similarIncidentIds,
         RecoveryAction action,
         boolean retryAttempted,
         String decisionReason,
@@ -40,7 +41,7 @@ public record IncidentResponse(
         return new IncidentResponse(
                 i.getId(), i.getExecutionId(), i.getWorkflow(), i.getWorkflowId(), i.getNode(), i.getError(),
                 i.getExecutionUrl(), i.getStatus(), i.getSeverity(), i.getCategory(), i.getRootCause(),
-                i.getRecommendation(), i.getRecoverable(), i.getConfidence(), i.getAnalysisSource(), i.getAction(),
+                i.getRecommendation(), i.getRecoverable(), i.getConfidence(), i.getAnalysisSource(), i.getSimilarIncidentIds(), i.getAction(),
                 i.isRetryAttempted() || i.getStatus() == IncidentStatus.RECOVERED, i.getDecisionReason(), i.getNotifyError(), i.getResolutionNote(), i.getOccurredAt(),
                 i.getReceivedAt(), i.getNotifiedAt(), i.getClosedAt(), i.getUpdatedAt());
     }

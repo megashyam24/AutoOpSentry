@@ -198,6 +198,12 @@ public class IncidentService {
                         cb.and(cb.isNull(root.get("notifiedAt")), cb.lessThan(root.get("updatedAt"), cutoff))));
     }
 
+    /** Closed incidents with a known fix, newest first: what the AI engine retrieves from (RAG). */
+    @Transactional(readOnly = true)
+    public List<Incident> knowledge(int limit) {
+        return repository.findKnowledge(org.springframework.data.domain.PageRequest.of(0, Math.clamp(limit, 1, 1000)));
+    }
+
     @Transactional(readOnly = true)
     public Stats stats() {
         return stats(ZoneOffset.UTC);

@@ -11,6 +11,7 @@ from google.genai import errors
 from pydantic import BaseModel, Field
 
 from services import chain as pipeline
+from services import knowledge
 
 log = logging.getLogger(__name__)
 
@@ -240,16 +241,20 @@ def analyze_workflow_failure(workflow: str, execution_id: str, node: str, error:
         raise AiUnavailable("Every configured Gemini model is cooling down after quota or availability errors")
 
     prompt = build_prompt(workflow, execution_id, node, error, workflow_id)
+    # RAG: retrieve once per failure, before trying models. Never raises; empty when nothing matches.
+    similar = knowledge.default().retrieve(workflow, node, error)
+    inputs = {"failure": prompt, "past_incidents": knowledge.format_for_prompt(similar)}
     last_error: Exception | None = None
     for model in candidates:
         try:
-            result = _analyze_with(model, prompt)
+            result = _analyze_with(model, inputs)
         except _TryNextModel as e:
             log.warning("Gemini model %s failed (%s); trying the next model", model, e)
             last_error = e.__cause__ or e
             continue
         _state.succeeded(model)
         result["model"] = model
+        result["similarIncidents"] = [{"id": s.id, "similarity": s.similarity} for s in similar]
         return result
 
     raise AiUnavailable(f"All Gemini models failed; last error: {last_error}") from last_error
@@ -259,10 +264,10 @@ class _TryNextModel(RuntimeError):
     """This model can't serve the request right now; another one might."""
 
 
-def _analyze_with(model: str, prompt: str) -> dict:
+def _analyze_with(model: str, inputs: dict) -> dict:
     chain = pipeline.chain_for(model, timeout_seconds(), _thinking_level_or_none(), FailureAnalysis)
     try:
-        analysis = chain.invoke({"failure": prompt})
+        analysis = chain.invoke(inputs)
     except Exception as e:  # noqa: BLE001  Gemini, HTTP and parsing errors all arrive here
         api_error = _find_api_error(e)
         if api_error is None:

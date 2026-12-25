@@ -768,9 +768,11 @@
         steps.append(step("done", "activity", "Failure detected",
             "n8n reported the failure" + (i.node && i.node !== "unknown" ? " at node " + i.node : ""), i.occurredAt || i.receivedAt));
 
+        const similarCount = (i.similarIncidentIds || []).length;
         if (i.analysisSource) {
             steps.append(step("done", "sparkles", "Diagnosed",
                 (i.analysisSource === "AI" ? "By AI (Gemini)" : "By built-in rules") +
+                (similarCount ? `, using ${similarCount} similar past incident${similarCount === 1 ? "" : "s"}` : "") +
                 (i.category ? " as " + humanize(i.category).toLowerCase() : "") +
                 (i.recoverable === true ? ", likely temporary" : i.recoverable === false ? ", needs a change" : "")));
         } else {
@@ -823,6 +825,7 @@
                 : "");
 
         setText("d-error", i.error || "");
+        renderSimilar(i);
 
         const links = $("d-links");
         links.replaceChildren();
@@ -843,6 +846,35 @@
 
         const open = !["RECOVERED", "RESOLVED"].includes(i.status);
         $("d-actions").hidden = !open;
+    }
+
+    /** The past incidents (with a known fix) the AI was shown when diagnosing this one: RAG made visible. */
+    async function renderSimilar(incident) {
+        const ids = incident.similarIncidentIds || [];
+        const section = $("d-similar");
+        const list = $("d-similar-list");
+        if (!ids.length) {
+            section.hidden = true;
+            list.replaceChildren();
+            return;
+        }
+        const past = await Promise.all(ids.map((id) => api("/api/incidents/" + id).catch(() => null)));
+        if (state.openId !== incident.id) return;
+        list.replaceChildren();
+        for (const p of past.filter(Boolean)) {
+            const li = el("li");
+            const a = el("a");
+            a.href = "#incident/" + p.id;
+            const fix = p.status === "RECOVERED"
+                ? "Fixed by an automatic retry"
+                : "Fixed by a person: " + (p.resolutionNote || "resolved");
+            a.append(icon(p.status === "RECOVERED" ? "check-circle" : "check"),
+                el("span", "s-title", `#${p.id} · ${p.workflow}` + (p.node && p.node !== "unknown" ? " · " + p.node : "")),
+                el("span", "s-fix", fix));
+            li.append(a);
+            list.append(li);
+        }
+        section.hidden = list.children.length === 0;
     }
 
     $("drawer-close").addEventListener("click", () => closeDrawer());

@@ -26,6 +26,7 @@ def health():
         "aiConfigured": ai_service.is_configured(),
         "model": ai_service.model_name(),
         "gemini": ai_service.status(),
+        "knowledge": ai_service.knowledge.default().status(),
     })
 
 
@@ -62,6 +63,7 @@ def analyze():
         "workflow": workflow,
         "executionId": execution_id,
         "model": analysis.pop("model", None),
+        "similarIncidents": analysis.pop("similarIncidents", []),
         "analysis": analysis,
     })
 

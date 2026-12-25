@@ -55,6 +55,22 @@ class AiAnalysisServiceTest {
     }
 
     @Test
+    void readsSimilarPastIncidentsAndIgnoresJunk() {
+        AiAnalysis analysis = service("http://unused").parse("""
+                {"analysis":{"rootCause":"Timed out","severity":"MEDIUM","category":"TIMEOUT",
+                 "recommendation":"Retry","recoverable":true,"confidence":0.9},
+                 "similarIncidents":[{"id":12,"similarity":0.91},{"id":"x"},{"similarity":0.8},{"id":7}]}
+                """);
+        assertThat(analysis.similarIncidentIds()).containsExactly(12L, 7L);
+
+        AiAnalysis without = service("http://unused").parse("""
+                {"analysis":{"rootCause":"x","severity":"LOW","category":"CODE","recommendation":"y",
+                 "recoverable":false,"confidence":0.5}}
+                """);
+        assertThat(without.similarIncidentIds()).isEmpty();
+    }
+
+    @Test
     void rejectsResponseWithoutAnalysis() {
         assertThatThrownBy(() -> service("http://unused").parse("{\"error\":\"AI analysis failed\"}"))
                 .isInstanceOf(IllegalStateException.class);
