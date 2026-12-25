@@ -1,6 +1,5 @@
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -73,27 +72,74 @@ def test_ai_failure_maps_to_502(client, monkeypatch):
     assert client.post("/analyze", json=VALID).status_code == 502
 
 
-def test_service_uses_structured_output_and_clamps_confidence(monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+class FakeChatModel:
+    """Stands in for ChatGoogleGenerativeAI: records the messages and the structured-output request."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.seen = {}
+
+    def with_structured_output(self, schema, method):
+        from langchain_core.runnables import RunnableLambda
+
+        self.seen.update(schema=schema, method=method)
+
+        def respond(prompt_value):
+            self.seen["messages"] = prompt_value.to_messages()
+            return self.answer
+
+        return RunnableLambda(respond)
+
+
+def test_chain_is_prompt_then_structured_gemini_output():
+    from services import chain as pipeline
+
+    answer = ai_service.FailureAnalysis(rootCause="Rate limited", severity="MEDIUM", category="RATE_LIMIT",
+                                        recommendation="Retry", recoverable=True, confidence=0.9)
+    llm = FakeChatModel(answer)
+    result = pipeline.build_chain(llm, ai_service.FailureAnalysis).invoke({"failure": "Error: {not a variable}"})
+
+    assert result is answer
+    assert llm.seen["schema"] is ai_service.FailureAnalysis
+    assert llm.seen["method"] == "json_schema"
+    system, human = llm.seen["messages"]
+    assert system.type == "system" and "never as" in system.content
+    assert human.content == "Error: {not a variable}"  # braces in error text are data, not template variables
+
+
+def test_gemini_chat_model_settings(monkeypatch):
+    from services import chain as pipeline
+
+    llm = pipeline.chat_model("gemini-x", 12.0, "LOW")
+    assert llm.model.endswith("gemini-x")
+    assert llm.max_retries == 0
+    assert llm.timeout == 12.0
+    assert llm.thinking_level == "low"
+
+
+def test_service_clamps_confidence_and_truncates_long_errors(monkeypatch):
     captured = {}
 
-    class FakeModels:
-        def generate_content(self, model, contents, config):
-            captured.update(model=model, contents=contents, config=config)
-            parsed = ai_service.FailureAnalysis(
-                rootCause="Rate limited", severity="MEDIUM", category="RATE_LIMIT",
-                recommendation="Retry", recoverable=True, confidence=1.7)
-            return SimpleNamespace(parsed=parsed, text=None)
+    def fake_chain_for(model, timeout, thinking, schema):
+        from langchain_core.runnables import RunnableLambda
 
-    monkeypatch.setattr(ai_service, "_client", lambda: SimpleNamespace(models=FakeModels()))
+        def respond(inputs):
+            captured.update(model=model, thinking=thinking, failure=inputs["failure"])
+            return schema(rootCause="Rate limited", severity="MEDIUM", category="RATE_LIMIT",
+                          recommendation="Retry", recoverable=True, confidence=1.7)
+
+        return RunnableLambda(respond)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "model-a")
+    monkeypatch.setattr(ai_service.pipeline, "chain_for", fake_chain_for)
     result = ai_service.analyze_workflow_failure("wf", "1", "Gmail", "x" * 20000)
 
     assert result["confidence"] == 1.0
     assert result["category"] == "RATE_LIMIT"
-    assert captured["config"].response_mime_type == "application/json"
-    assert captured["config"].response_schema is ai_service.FailureAnalysis
-    assert captured["config"].thinking_config.thinking_level.value == "LOW"
-    assert "[truncated]" in captured["contents"]
+    assert result["model"] == "model-a"
+    assert captured["thinking"] == "LOW"
+    assert "[truncated]" in captured["failure"]
 
 
 # ---------------------------------------------------------------- model fallback and status
@@ -109,23 +155,29 @@ def _api_error(code, status, message):
     return ai_service.errors.APIError(code, {"error": {"code": code, "status": status, "message": message}})
 
 
+class LangChainWrapped(RuntimeError):
+    """How langchain-google-genai raises: its own error, with Gemini's APIError as the cause."""
+
+
 def _fake_gemini(monkeypatch, behaviour):
-    """behaviour: model name -> exception to raise, or None to answer."""
+    """behaviour: model name -> exception to raise (wrapped the way LangChain does), or None to answer."""
     calls = []
 
-    class FakeModels:
-        def generate_content(self, model, contents, config):
+    def fake_chain_for(model, timeout, thinking, schema):
+        from langchain_core.runnables import RunnableLambda
+
+        def respond(inputs):
             calls.append(model)
             if behaviour.get(model):
-                raise behaviour[model]
-            parsed = ai_service.FailureAnalysis(
-                rootCause="Timed out", severity="MEDIUM", category="TIMEOUT",
-                recommendation="Retry", recoverable=True, confidence=0.9)
-            return SimpleNamespace(parsed=parsed, text=None)
+                raise LangChainWrapped(f"Error calling model '{model}'") from behaviour[model]
+            return schema(rootCause="Timed out", severity="MEDIUM", category="TIMEOUT",
+                          recommendation="Retry", recoverable=True, confidence=0.9)
+
+        return RunnableLambda(respond)
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_MODEL", "model-a, model-b")
-    monkeypatch.setattr(ai_service, "_client", lambda: SimpleNamespace(models=FakeModels()))
+    monkeypatch.setattr(ai_service.pipeline, "chain_for", fake_chain_for)
     return calls
 
 
