@@ -45,7 +45,7 @@ Open http://localhost:3000/dashboard.html.
 | 1.1 | Tab title and icon | An amber shield icon. The title is "AutoOps Sentinel · Operations", with a "(6)" style count in front when something needs you |
 | 1.2 | Top right pill | Green dot and **All systems operational** |
 | 1.3 | Under the page title | Green dot and "Live · updated just now". It keeps updating every 10 seconds |
-| 1.4 | **Needs your attention** card (left) | A large number, with a list underneath of which workflows those failures came from. Click **Review incidents**: the Incidents page opens on the *Needs attention* filter |
+| 1.4 | **Needs your attention** card (left) | A large number (escalated failures, alerts n8n didn't accept, and retries with no result after 10 minutes), with a list underneath of which workflows they came from. The *Incidents* menu badge shows the same number. Click **Review incidents**: the Incidents page opens on the *Needs attention* filter |
 | 1.5 | Four stat tiles | *Fixed automatically*, *Auto-fix success rate* (with a green bar), *Avg time to recover*, *Failures caught* |
 | 1.6 | **How Sentinel handled every failure** | Detected → Diagnosed (AI vs rules split) → Retried automatically → a green *Fixed automatically* box and an orange *Sent to a person* box. Detected should equal Diagnosed |
 | 1.7 | **Failures per day** | Stacked bars for the last 14 days, with a summary line ("N failures in the last 14 days · M fixed automatically"). Hover a bar: a tooltip shows the day's numbers |
@@ -196,6 +196,7 @@ Run each command, check the dashboard, then undo it.
 | 8.2 | `docker stop sentinel-kafka` | Pill turns red "Down: Kafka"; Kafka shows **Down**. The section 5 command now returns an error (503 "event queue is unavailable") | `docker start sentinel-kafka` |
 | 8.3 | `docker stop n8n` | n8n shows **Down** ("alerts and retries are paused") | `docker start n8n` |
 | 8.4 | `docker stop sentinel-backend` | A red banner "Can't reach the Sentinel backend"; the last numbers stay on screen | `docker start sentinel-backend`. The banner disappears within about 10 s of the backend being healthy |
+| 8.5 | Gemini model fallback: open http://localhost:5000/health | `gemini.state` is `OK` and `models` lists each model with `available: true`. If a model runs out of free quota, it shows `available: false` with the reason and when it will be tried again, and analyses continue on the next model. Only when every model is refused does *System health* show AI engine **Degraded** | Nothing to undo |
 
 ---
 
@@ -206,14 +207,14 @@ cd D:\AutopsSentinel\AutoOpSentry\backend
 .\mvnw test
 ```
 
-- [ ] `Tests run: 31, Failures: 0, Errors: 0`. Error lines in the log are expected: some tests simulate Kafka and n8n being down.
+- [ ] `Tests run: 32, Failures: 0, Errors: 0`. Error lines in the log are expected: some tests simulate Kafka and n8n being down.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\ai-engine
 python -m pytest -q
 ```
 
-- [ ] `10 passed`
+- [ ] `16 passed`
 
 ---
 

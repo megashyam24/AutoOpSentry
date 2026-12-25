@@ -173,8 +173,13 @@
         setText("hero-value", attention > 0 ? number(attention) : "All clear");
         if (attention > 0) {
             const failed = byStatus.NOTIFY_FAILED || 0;
+            const unconfirmed = stats.retriesUnconfirmed || 0;
+            const extras = [
+                failed ? `${failed} alert${failed === 1 ? "" : "s"} not delivered` : null,
+                unconfirmed ? `${unconfirmed} retr${unconfirmed === 1 ? "y" : "ies"} with no result` : null,
+            ].filter(Boolean);
             setText("hero-text", (attention === 1 ? "failure Sentinel" : "failures Sentinel") +
-                " didn't fix safely on its own" + (failed ? ` · ${failed} alert${failed === 1 ? "" : "s"} not delivered` : ""));
+                " couldn't fix safely on its own" + (extras.length ? " · " + extras.join(" · ") : ""));
         } else {
             setText("hero-text", stats.total
                 ? "Nothing is waiting for you. Every failure so far was fixed or resolved."
@@ -182,13 +187,13 @@
         }
         $("hero-cta").hidden = attention === 0;
         if (attention === 0) $("hero-list").replaceChildren();
-        else loadAttentionBreakdown(byStatus.NOTIFY_FAILED || 0);
+        else loadAttentionBreakdown();
 
         const nav = $("nav-attention");
         nav.hidden = attention === 0;
         nav.textContent = number(attention);
         document.querySelectorAll('[data-seg-count="attention"]').forEach((c) => {
-            c.textContent = byStatus.ESCALATED ? number(byStatus.ESCALATED) : "";
+            c.textContent = attention ? number(attention) : "";
         });
         document.title = (attention ? `(${attention}) ` : "") + "AutoOps Sentinel · Operations";
 
@@ -227,9 +232,9 @@
     }
 
     /** The workflows behind the "needs your attention" number, most affected first. */
-    async function loadAttentionBreakdown(deliveryFailed) {
+    async function loadAttentionBreakdown() {
         try {
-            const page = await api("/api/incidents?status=ESCALATED&size=200");
+            const page = await api("/api/incidents?attention=true&size=100");
             const counts = new Map();
             for (const i of page.content || []) counts.set(i.workflow, (counts.get(i.workflow) || 0) + 1);
             const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
@@ -245,11 +250,6 @@
                 const li = el("li");
                 li.append(el("span", "name faint", `${top.length - 3} more workflow${top.length - 3 === 1 ? "" : "s"}`),
                     el("span", "num", rest + (rest === 1 ? " failure" : " failures")));
-                list.append(li);
-            }
-            if (deliveryFailed) {
-                const li = el("li");
-                li.append(el("span", "name", "Alerts n8n didn't accept"), el("span", "num", String(deliveryFailed)));
                 list.append(li);
             }
         } catch (_) { /* keep the last list */ }
@@ -574,7 +574,7 @@
 
     async function loadIncidents() {
         const params = new URLSearchParams({ page: state.page, size: PAGE_SIZE });
-        if (state.segment === "attention") params.set("status", "ESCALATED");
+        if (state.segment === "attention") params.set("attention", "true");
         else if (state.segment) params.set("status", state.segment);
         if (state.severity) params.set("severity", state.severity);
         if (state.workflow) params.set("workflow", state.workflow);

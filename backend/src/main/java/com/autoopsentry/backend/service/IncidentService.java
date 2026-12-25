@@ -7,6 +7,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
@@ -40,8 +41,10 @@ public class IncidentService {
             long total,
             long open,
             long last24h,
-            /* Open incidents a person has to act on (escalated or not delivered to n8n). */
+            /* Open incidents a person has to act on: escalated, not delivered to n8n, or a retry with no result. */
             long needsAttention,
+            /* Of those, automatic retries n8n never reported a result for. */
+            long retriesUnconfirmed,
             Map<IncidentStatus, Long> byStatus,
             Map<Severity, Long> bySeverity,
             Map<AnalysisSource, Long> byAnalysisSource,
@@ -64,6 +67,9 @@ public class IncidentService {
     }
 
     static final int TREND_DAYS = 14;
+
+    /** A retry without a result from n8n after this long needs a person to check it. */
+    public static final Duration RETRY_RESULT_TIMEOUT = Duration.ofMinutes(10);
 
     private static final List<IncidentStatus> CLOSED =
             List.of(IncidentStatus.RECOVERED, IncidentStatus.RESOLVED);
@@ -152,11 +158,14 @@ public class IncidentService {
     }
 
     @Transactional(readOnly = true)
-    public Page<Incident> search(IncidentStatus status, Severity severity, String workflow, Boolean open,
-                                 Pageable pageable) {
+    public Page<Incident> search(Collection<IncidentStatus> statuses, Severity severity, String workflow, Boolean open,
+                                 boolean attention, Pageable pageable) {
         List<Specification<Incident>> filters = new ArrayList<>();
-        if (status != null) {
-            filters.add((root, query, cb) -> cb.equal(root.get("status"), status));
+        if (statuses != null && !statuses.isEmpty()) {
+            filters.add((root, query, cb) -> root.get("status").in(statuses));
+        }
+        if (attention) {
+            filters.add(needsAttention(Instant.now()));
         }
         if (severity != null) {
             filters.add((root, query, cb) -> cb.equal(root.get("severity"), severity));
@@ -171,6 +180,22 @@ public class IncidentService {
             filters.add((root, query, cb) -> root.get("status").in(CLOSED));
         }
         return repository.findAll(Specification.allOf(filters), pageable);
+    }
+
+    /** Escalated, not delivered to n8n, or a retry that never reported a result. */
+    static Specification<Incident> needsAttention(Instant now) {
+        Specification<Incident> handedToPerson = (root, query, cb) ->
+                root.get("status").in(IncidentStatus.ESCALATED, IncidentStatus.NOTIFY_FAILED);
+        return handedToPerson.or(retryUnconfirmed(now));
+    }
+
+    static Specification<Incident> retryUnconfirmed(Instant now) {
+        Instant cutoff = now.minus(RETRY_RESULT_TIMEOUT);
+        return (root, query, cb) -> cb.and(
+                cb.equal(root.get("status"), IncidentStatus.RETRY_REQUESTED),
+                cb.or(
+                        cb.and(cb.isNotNull(root.get("notifiedAt")), cb.lessThan(root.get("notifiedAt"), cutoff)),
+                        cb.and(cb.isNull(root.get("notifiedAt")), cb.lessThan(root.get("updatedAt"), cutoff))));
     }
 
     @Transactional(readOnly = true)
@@ -196,12 +221,14 @@ public class IncidentService {
                 .mapToLong(Map.Entry::getValue)
                 .sum();
         long last24h = repository.countByReceivedAtAfter(Instant.now().minus(24, ChronoUnit.HOURS));
-        long needsAttention = byStatus.get(IncidentStatus.ESCALATED) + byStatus.get(IncidentStatus.NOTIFY_FAILED);
+        long retriesUnconfirmed = repository.count(retryUnconfirmed(Instant.now()));
+        long needsAttention = byStatus.get(IncidentStatus.ESCALATED) + byStatus.get(IncidentStatus.NOTIFY_FAILED)
+                + retriesUnconfirmed;
 
         Map<FailureCategory, Long> byCategory = new EnumMap<>(FailureCategory.class);
         repository.countGroupedByCategory().forEach(row -> byCategory.put((FailureCategory) row[0], (Long) row[1]));
 
-        return new Stats(total, open, last24h, needsAttention, byStatus, bySeverity, bySource, byCategory,
+        return new Stats(total, open, last24h, needsAttention, retriesUnconfirmed, byStatus, bySeverity, bySource, byCategory,
                 autoFix(byStatus.get(IncidentStatus.RECOVERED)), trend(zone));
     }
 

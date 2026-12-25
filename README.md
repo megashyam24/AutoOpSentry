@@ -85,7 +85,7 @@ Without `GEMINI_API_KEY` everything still works: the AI engine answers 503 and t
 ### Tests
 
 ```bash
-cd backend && ./mvnw test                                   # 31 tests
+cd backend && ./mvnw test                                   # 32 tests
 cd ai-engine && pip install -r requirements-dev.txt && pytest
 ```
 
@@ -106,7 +106,7 @@ Backend settings live in [`backend/src/main/resources/application.properties`](b
 | `spring.kafka.bootstrap-servers` | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | H2 file in `backend/data/` (PostgreSQL driver included) |
 
-AI engine: `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.6-flash`), `PORT`, `LOG_LEVEL`.
+AI engine: `GEMINI_API_KEY`, `GEMINI_MODEL` (one model or a comma-separated list tried in order when a model is out of quota or overloaded; default `gemini-3.5-flash-lite,gemini-3.1-flash-lite`), `PORT`, `LOG_LEVEL`.
 
 ---
 
@@ -165,7 +165,7 @@ Branch on `{{ $json.body.action }}`:
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/events/workflow-failed` | Report a failure (n8n) |
-| GET | `/api/incidents?status=&severity=&workflow=&open=&page=&size=` | List incidents, newest first |
+| GET | `/api/incidents?status=&severity=&workflow=&open=&attention=&page=&size=` | List incidents, newest first. `status` takes one or more values (`ESCALATED,NOTIFY_FAILED`); `attention=true` lists what needs a person |
 | GET | `/api/incidents/stats?tz=` | Counts, auto-fix success rate and recovery time, 14-day trend |
 | GET | `/api/system/status` | Health of backend, Kafka, AI engine and n8n |
 | GET | `/api/incidents/{id}` | One incident |

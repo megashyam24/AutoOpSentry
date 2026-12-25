@@ -94,3 +94,103 @@ def test_service_uses_structured_output_and_clamps_confidence(monkeypatch):
     assert captured["config"].response_schema is ai_service.FailureAnalysis
     assert captured["config"].thinking_config.thinking_level.value == "LOW"
     assert "[truncated]" in captured["contents"]
+
+
+# ---------------------------------------------------------------- model fallback and status
+
+@pytest.fixture(autouse=True)
+def fresh_model_state():
+    ai_service._state.reset()
+    yield
+    ai_service._state.reset()
+
+
+def _api_error(code, status, message):
+    return ai_service.errors.APIError(code, {"error": {"code": code, "status": status, "message": message}})
+
+
+def _fake_gemini(monkeypatch, behaviour):
+    """behaviour: model name -> exception to raise, or None to answer."""
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            calls.append(model)
+            if behaviour.get(model):
+                raise behaviour[model]
+            parsed = ai_service.FailureAnalysis(
+                rootCause="Timed out", severity="MEDIUM", category="TIMEOUT",
+                recommendation="Retry", recoverable=True, confidence=0.9)
+            return SimpleNamespace(parsed=parsed, text=None)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "model-a, model-b")
+    monkeypatch.setattr(ai_service, "_client", lambda: SimpleNamespace(models=FakeModels()))
+    return calls
+
+
+def test_model_list_is_parsed_and_defaults(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", " a , b ,")
+    assert ai_service.models() == ["a", "b"]
+    monkeypatch.delenv("GEMINI_MODEL")
+    assert ai_service.models() == ai_service.DEFAULT_MODELS.split(",")
+
+
+def test_quota_error_falls_back_to_next_model_and_skips_it_later(monkeypatch):
+    quota = _api_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded. Please retry in 38m3.5s.")
+    calls = _fake_gemini(monkeypatch, {"model-a": quota})
+
+    first = ai_service.analyze_workflow_failure("wf", "1", "HTTP", "timeout")
+    second = ai_service.analyze_workflow_failure("wf", "2", "HTTP", "timeout")
+
+    assert first["model"] == "model-b" and second["model"] == "model-b"
+    assert calls == ["model-a", "model-b", "model-b"]  # model-a is skipped while it cools down
+
+    status = ai_service.status()
+    assert status["state"] == "OK"
+    assert status["activeModel"] == "model-b"
+    a = next(m for m in status["models"] if m["name"] == "model-a")
+    assert a["available"] is False and a["reason"] == "quota used up"
+    assert 38 * 60 <= a["retryInSeconds"] <= 38 * 60 + 4
+
+
+def test_all_models_failing_reports_unavailable(monkeypatch):
+    _fake_gemini(monkeypatch, {
+        "model-a": _api_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded"),
+        "model-b": _api_error(503, "UNAVAILABLE", "High demand"),
+    })
+
+    with pytest.raises(ai_service.AiUnavailable):
+        ai_service.analyze_workflow_failure("wf", "1", "HTTP", "timeout")
+    assert ai_service.status()["state"] == "UNAVAILABLE"
+
+    # While both cool down, no request is sent at all.
+    with pytest.raises(ai_service.AiUnavailable, match="cooling down"):
+        ai_service.analyze_workflow_failure("wf", "2", "HTTP", "timeout")
+
+
+def test_bad_request_does_not_try_other_models(monkeypatch):
+    calls = _fake_gemini(monkeypatch, {"model-a": _api_error(400, "INVALID_ARGUMENT", "Bad schema")})
+
+    with pytest.raises(ai_service.AiUnavailable):
+        ai_service.analyze_workflow_failure("wf", "1", "HTTP", "timeout")
+    assert calls == ["model-a"]
+    assert ai_service.status()["state"] == "DEGRADED"
+
+
+def test_retry_after_parsing():
+    assert ai_service._retry_after_seconds(_api_error(429, "RESOURCE_EXHAUSTED", "Please retry in 41.2s.")) == 41.2
+    assert ai_service._retry_after_seconds(_api_error(429, "RESOURCE_EXHAUSTED", "Please retry in 1h2m3s")) == 3723
+    assert ai_service._retry_after_seconds(_api_error(429, "RESOURCE_EXHAUSTED", "Slow down")) is None
+
+
+def test_health_and_analyze_expose_gemini_status_and_model(client, monkeypatch):
+    _fake_gemini(monkeypatch, {"model-a": _api_error(503, "UNAVAILABLE", "High demand")})
+
+    body = client.post("/analyze", json=VALID).get_json()
+    assert body["model"] == "model-b"
+    assert "model" not in body["analysis"]
+
+    health = client.get("/health").get_json()
+    assert health["gemini"]["state"] == "OK"
+    assert health["model"] == "model-b"

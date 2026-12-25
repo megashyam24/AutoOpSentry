@@ -104,9 +104,19 @@ public class SystemStatusService implements DisposableBean {
             JsonNode health = jsonMapper.readTree(body == null ? "{}" : body);
             boolean configured = health.path("aiConfigured").asBoolean(false);
             String model = health.path("model").asString("");
-            return configured
-                    ? new Component("ai", "AI engine", State.UP, "Gemini · " + model)
-                    : new Component("ai", "AI engine", State.DEGRADED, "No API key: built-in rules in use");
+            if (!configured) {
+                return new Component("ai", "AI engine", State.DEGRADED, "No API key: built-in rules in use");
+            }
+            // What Gemini is actually doing, not just whether a key is set (older engines don't report it).
+            JsonNode gemini = health.path("gemini");
+            String geminiState = gemini.path("state").asString("OK");
+            return switch (geminiState) {
+                case "UNAVAILABLE" -> new Component("ai", "AI engine", State.DEGRADED,
+                        "Gemini unavailable: built-in rules in use. " + gemini.path("detail").asString(""));
+                case "DEGRADED" -> new Component("ai", "AI engine", State.DEGRADED,
+                        "Gemini · " + model + " · last request failed, will retry");
+                default -> new Component("ai", "AI engine", State.UP, "Gemini · " + model);
+            };
         } catch (Exception e) {
             return new Component("ai", "AI engine", State.DEGRADED, "Unreachable: built-in rules in use");
         }

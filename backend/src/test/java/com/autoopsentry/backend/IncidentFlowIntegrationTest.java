@@ -193,6 +193,33 @@ class IncidentFlowIntegrationTest {
                 .andExpect(jsonPath("$.notifyError").doesNotExist());
     }
 
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @Test
+    void unansweredRetryNeedsAttentionAfterTimeout() throws Exception {
+        when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT, TRANSIENT, BAD_CREDENTIALS);
+        orchestrator.handleWorkflowFailure(event("fresh-retry", "timeout"));
+        orchestrator.handleWorkflowFailure(event("stale-retry", "timeout"));
+        orchestrator.handleWorkflowFailure(event("escalated", "401"));
+
+        // n8n accepted the retry 11 minutes ago and never reported a result
+        jdbc.update("update incidents set notified_at = ? where execution_id = ?",
+                java.sql.Timestamp.from(java.time.Instant.now().minus(java.time.Duration.ofMinutes(11))), "stale-retry");
+
+        mvc.perform(get("/api/incidents/stats"))
+                .andExpect(jsonPath("$.needsAttention").value(2))
+                .andExpect(jsonPath("$.retriesUnconfirmed").value(1));
+
+        mvc.perform(get("/api/incidents").param("attention", "true"))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[*].executionId",
+                        org.hamcrest.Matchers.containsInAnyOrder("stale-retry", "escalated")));
+
+        mvc.perform(get("/api/incidents").param("status", "ESCALATED,NOTIFY_FAILED"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
     @Test
     void listsFiltersAndCounts() throws Exception {
         when(aiAnalysis.analyze(any())).thenReturn(TRANSIENT, BAD_CREDENTIALS);

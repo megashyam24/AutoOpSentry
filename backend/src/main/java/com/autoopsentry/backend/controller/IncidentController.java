@@ -4,6 +4,8 @@ import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
+import java.util.List;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -45,15 +47,16 @@ public class IncidentController {
 
     @GetMapping
     public PageResponse<IncidentResponse> list(
-            @RequestParam(required = false) IncidentStatus status,
+            @RequestParam(required = false) List<IncidentStatus> status,
             @RequestParam(required = false) Severity severity,
             @RequestParam(required = false) String workflow,
             @RequestParam(required = false) Boolean open,
+            @RequestParam(defaultValue = "false") boolean attention,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         PageRequest request = PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, 100),
                 Sort.by(Sort.Direction.DESC, "receivedAt"));
-        Page<Incident> result = incidents.search(status, severity, workflow, open, request);
+        Page<Incident> result = incidents.search(status, severity, workflow, open, attention, request);
         return PageResponse.of(result.map(IncidentResponse::from));
     }
 

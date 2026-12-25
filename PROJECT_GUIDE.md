@@ -68,13 +68,13 @@ Limitations:
 | Callback | Hand-built JSON | Proper JSON, adds `action`, `decisionReason`, `recoveryCallbackUrl`; keeps the v1 `aiResult` field |
 | Bad Kafka messages | Crashed the consumer | Moved to the dead-letter topic `workflow-failed.DLT` |
 | API | One endpoint | Incidents list/filter, stats, resolve, re-run, recovery result |
-| Quality | `System.out`, no tests | Structured logging, problem-JSON errors, **31 tests** |
+| Quality | `System.out`, no tests | Structured logging, problem-JSON errors, **32 tests** |
 
 **AI engine (Flask + Gemini)**
 
 - Gemini output must match a fixed JSON schema (`rootCause`, `severity`, `category`, `recommendation`, `recoverable`, `confidence`).
 - `/health` endpoint. Answers 503 when no API key is set and 502 when Gemini fails, so the backend falls back to rules.
-- Error text is treated as data, never as instructions. **10 tests.**
+- Error text is treated as data, never as instructions. **16 tests.**
 
 **Dashboard:** `frontend/dashboard.html`, with live stats, filters, an incident list, a detail panel, Resolve and Re-run.
 
@@ -111,6 +111,15 @@ The original workflows are backed up in `D:\AutopsSentinel\n8n-backup-2026-12-20
 | Backend support | `GET /api/incidents/stats` now also returns `needsAttention`, `byCategory`, `autoFix` and a 14-day `trend` (`?tz=` for your time zone); new `GET /api/system/status` |
 
 Charts have a table view (the table icon), hover tooltips, and work in both themes. Add `?theme=light` or `?theme=dark` to any page URL to force a theme.
+
+### Phase 5: release 2.0.0
+
+| Change | What it gives you |
+|---|---|
+| Gemini model fallback | `GEMINI_MODEL` takes a list. When a model is out of free quota, overloaded or retired, the AI engine moves to the next one and skips the failed one until Gemini says it can be used again, so the free tier's per-model daily limits stretch further before Sentinel falls back to its rules |
+| Real Gemini status | The AI engine's `/health` reports whether Gemini is actually answering (`OK`, `DEGRADED`, `UNAVAILABLE`), not only whether a key is set. The dashboard shows *AI engine · Degraded* when every model is refusing requests |
+| Complete "needs attention" | One definition everywhere: escalated, alert not delivered to n8n, or a retry n8n never reported on within 10 minutes. The count, the overview breakdown and the *Needs attention* filter (`attention=true`) all use it |
+| Release | Version 2.0.0, [CHANGELOG.md](CHANGELOG.md), tag `v2.0.0` |
 
 ---
 
@@ -259,7 +268,7 @@ To redeploy or rebuild the workflows, see [n8n/README.md](n8n/README.md).
 
 ### 8.1 Automated tests
 
-**Backend:** expect **31 tests, BUILD SUCCESS**.
+**Backend:** expect **32 tests, BUILD SUCCESS**.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\backend
@@ -268,7 +277,7 @@ cd D:\AutopsSentinel\AutoOpSentry\backend
 
 In PowerShell the `.\` is required. In Command Prompt, `mvnw test` also works.
 
-**AI engine:** expect **10 passed**.
+**AI engine:** expect **16 passed**.
 
 ```powershell
 cd D:\AutopsSentinel\AutoOpSentry\ai-engine
@@ -464,7 +473,7 @@ AI engine (`ai-engine/.env`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | (none) | Without it, the backend uses its rules |
-| `GEMINI_MODEL` | `gemini-3.6-flash` | Model name |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite` | One model, or a list tried in order: a model that is out of quota, overloaded or unavailable is skipped until Gemini says it can be used again |
 | `GEMINI_TIMEOUT_SECONDS` | `30` | Give up on slow answers |
 | `GEMINI_THINKING_LEVEL` | `LOW` | `MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `DEFAULT` |
 
@@ -480,7 +489,7 @@ After changing `.env`, restart the AI engine with `docker compose up -d ai-engin
 | `curl` behaves oddly in PowerShell | Use `curl.exe`, or `Invoke-RestMethod` for POSTs |
 | Dashboard pill says OFFLINE | Backend not running: `docker ps`, then `docker start sentinel-backend` |
 | No incident after an n8n failure | The workflow's **Settings → Error workflow** is not set to *AutoOps Sentinel - Error Handler*, or the run was a manual editor run |
-| Incident analysed by "Built-in rules" | Gemini was slow, overloaded or unreachable. Check `docker logs sentinel-ai-engine`; use **Re-run analysis** later |
+| Incident analysed by "Built-in rules" | Every Gemini model in `GEMINI_MODEL` was slow, out of quota or unreachable. `curl http://localhost:5000/health` shows each model and when it will be tried again. Add another model to the list, or use **Re-run analysis** later |
 | "❌ Auto-fix failed: API key missing" | Paste the n8n API key into the "Sentinel - n8n API key" credential (section 7) |
 | "❌ Auto-fix failed: execution not found" | The event did not come from a real n8n execution (e.g. a CLI test), so there is nothing to retry |
 | Incident stuck at *Notify failed* | n8n was down. Start it, then **Re-run analysis** |
@@ -496,12 +505,14 @@ Checks performed on this machine:
 
 | Check | Result |
 |---|---|
-| Backend unit + integration tests | 31 passed |
-| AI engine tests | 10 passed |
+| Backend unit + integration tests | 32 passed |
+| AI engine tests | 16 passed |
 | Kafka topics, partitions, consumer group | OK |
 | Malformed Kafka messages → DLT with reason | OK |
 | Webhook 202 / 400 / 503 (Kafka down) / 404 | OK |
 | Real n8n failure → Sentinel → email | OK |
 | Gemini overloaded → rules fallback → still routed | OK |
+| Unavailable Gemini model → next model in the list answers (real API) | OK |
+| Retry with no n8n result after 10 min counts as needs attention | OK |
 | Escalation path (401) → "🚨 action needed" email | OK |
 | **Auto-fix end to end**: demo #217 failed → retried as #220 → succeeded → incident RECOVERED → "✅ Auto-fixed" email | OK |

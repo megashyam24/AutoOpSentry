@@ -25,6 +25,7 @@ def health():
         "status": "UP",
         "aiConfigured": ai_service.is_configured(),
         "model": ai_service.model_name(),
+        "gemini": ai_service.status(),
     })
 
 
@@ -60,6 +61,7 @@ def analyze():
     return jsonify({
         "workflow": workflow,
         "executionId": execution_id,
+        "model": analysis.pop("model", None),
         "analysis": analysis,
     })
 
