@@ -329,6 +329,22 @@
                 <ul class="similar-list" id="d-similar-list"></ul>
             </section>
 
+            <section class="investigate" id="d-investigate">
+                <div class="investigate-head">
+                    <div class="callout-head"><svg class="icon"><use href="#i-sparkles"/></svg>AI investigation</div>
+                    <button class="btn" type="button" id="d-investigate-btn"><svg class="icon"><use href="#i-search"/></svg>Investigate with AI</button>
+                </div>
+                <p class="faint" id="d-investigate-intro">An AI agent reads this incident, similar past fixes and recent failures of this workflow, and may ask for a retry. Sentinel's retry rules still decide; every step it takes is listed.</p>
+                <div id="d-investigation" hidden>
+                    <div class="inv-retry" id="d-inv-retry" hidden></div>
+                    <div class="inv-answer" id="d-inv-answer"></div>
+                    <details class="inv-steps">
+                        <summary id="d-inv-summary">Steps the agent took</summary>
+                        <ol id="d-inv-steps"></ol>
+                    </details>
+                </div>
+            </section>
+
             <section class="error-block">
                 <div class="error-head">
                     <span class="fact-label">Error from n8n</span>

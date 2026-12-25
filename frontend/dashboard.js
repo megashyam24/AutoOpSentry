@@ -826,6 +826,7 @@
 
         setText("d-error", i.error || "");
         renderSimilar(i);
+        renderInvestigation(i.id);
 
         const links = $("d-links");
         links.replaceChildren();
@@ -876,6 +877,73 @@
         }
         section.hidden = list.children.length === 0;
     }
+
+    // ---------------------------------------------------------------- AI investigation (agent)
+
+    const TOOL_LABELS = {
+        get_incident_details: ["file", "Read incident details"],
+        search_incidents: ["search", "Searched incidents"],
+        find_similar_fixed_incidents: ["book", "Looked up similar fixed incidents"],
+        check_retry_policy: ["shield", "Checked the retry rules"],
+        request_retry: ["refresh", "Asked for a retry"],
+    };
+    const investigations = new Map(); // incident id -> result, kept while the page is open
+    let investigating = null;
+
+    function renderInvestigation(id) {
+        const result = investigations.get(id);
+        const button = $("d-investigate-btn");
+        const busy = investigating === id;
+        button.disabled = busy;
+        button.replaceChildren(icon(busy ? "loader" : "search"),
+            document.createTextNode(busy ? "Investigating…" : result ? "Investigate again" : "Investigate with AI"));
+        $("d-investigate-intro").hidden = Boolean(result) && !busy;
+        $("d-investigation").hidden = !result;
+        if (!result) return;
+
+        const retry = $("d-inv-retry");
+        retry.hidden = !result.retry;
+        retry.className = "inv-retry " + (result.retryRequested ? "allowed" : "refused");
+        if (result.retry) {
+            retry.replaceChildren(icon(result.retryRequested ? "check-circle" : "shield"), el("span", null,
+                result.retryRequested
+                    ? "The agent asked for a retry and Sentinel's rules allowed it: n8n is re-running the execution."
+                    : "The agent asked for a retry and Sentinel's rules refused it: " + (result.retry.reason || "")));
+        }
+        setText("d-inv-answer", result.answer || "");
+
+        const steps = result.steps || [];
+        setText("d-inv-summary", `Steps the agent took (${steps.length} of at most ${result.maxToolCalls || steps.length} tool calls` +
+            (result.model ? ", " + result.model : "") + ")");
+        const list = $("d-inv-steps");
+        list.replaceChildren();
+        for (const s of steps) {
+            const [iconName, label] = TOOL_LABELS[s.tool] || ["zap", s.tool];
+            const li = el("li", s.ok ? "" : "failed");
+            li.append(icon(s.ok ? iconName : "x-circle"), el("span", "t-name", label),
+                el("span", "t-args", s.tool + "(" + Object.entries(s.args || {}).map(([k, v]) => k + "=" + JSON.stringify(v)).join(", ") + ")"),
+                el("span", "t-result", s.result || ""));
+            list.append(li);
+        }
+    }
+
+    $("d-investigate-btn").addEventListener("click", async () => {
+        const id = state.openId;
+        if (id === null || investigating !== null) return;
+        investigating = id;
+        renderInvestigation(id);
+        try {
+            const result = await api(`/api/incidents/${id}/investigate`, { method: "POST", body: "{}" });
+            investigations.set(id, result);
+            toast(result.retryRequested ? "Investigation done: retry requested" : "Investigation done");
+            if (result.retryRequested) refresh();
+        } catch (error) {
+            toast("Investigation failed: " + error.message, "alert");
+        } finally {
+            investigating = null;
+            if (state.openId === id) await refreshDrawer();
+        }
+    });
 
     $("drawer-close").addEventListener("click", () => closeDrawer());
     drawer.addEventListener("click", (event) => { if (event.target === drawer) closeDrawer(); });

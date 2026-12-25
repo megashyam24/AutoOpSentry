@@ -644,6 +644,54 @@
 .similar-list .s-title { font-weight: 600; font-size: 13px; }
 .similar-list .s-fix { color: var(--text-secondary); font-size: 12.5px; line-height: 1.5; }
 
+.investigate {
+    margin-bottom: 18px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface-raised);
+}
+
+.investigate-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.investigate-head .callout-head { margin-bottom: 0; }
+.investigate-head .btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
+.investigate > p { font-size: 12.5px; line-height: 1.5; }
+#d-investigation { margin-top: 12px; }
+#d-investigation[hidden], .inv-retry[hidden] { display: none; }
+
+.inv-retry {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    background: var(--surface-sunken);
+}
+.inv-retry .icon { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.inv-retry.allowed .icon { color: var(--good); }
+.inv-retry.refused .icon { color: var(--warning); }
+
+.inv-answer { font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.inv-steps { margin-top: 12px; font-size: 12.5px; }
+.inv-steps summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
+.inv-steps ol { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.inv-steps li { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+.inv-steps li .icon { grid-row: span 3; width: 15px; height: 15px; margin-top: 2px; color: var(--text-faint); }
+.inv-steps li.failed .icon { color: var(--critical); }
+.inv-steps .t-name { font-weight: 600; }
+.inv-steps .t-args, .inv-steps .t-result {
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+.inv-steps .t-result { max-height: 72px; overflow: auto; color: var(--text-faint); }
+
 .error-block { margin-bottom: 18px; }
 .error-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .error-head .btn { height: 28px; padding: 0 8px; font-size: 12px; }

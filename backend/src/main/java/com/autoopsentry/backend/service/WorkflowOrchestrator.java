@@ -17,6 +17,7 @@ import com.autoopsentry.backend.domain.Incident;
 import com.autoopsentry.backend.model.AiAnalysis;
 import com.autoopsentry.backend.model.RecoveryAction;
 import com.autoopsentry.backend.model.RecoveryDecision;
+import com.autoopsentry.backend.model.RetryCheck;
 import com.autoopsentry.backend.model.WorkflowFailureEvent;
 
 /**
@@ -33,6 +34,7 @@ public class WorkflowOrchestrator implements DisposableBean {
     private final RecoveryPolicy recoveryPolicy;
     private final N8nCallbackService n8n;
     private final Duration retryDelay;
+    private final int maxRetries;
 
     /* Delayed retry requests wait here, so the Kafka consumer is never blocked by the wait. */
     private final ScheduledExecutorService delayedRetries = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -51,6 +53,7 @@ public class WorkflowOrchestrator implements DisposableBean {
         this.aiAnalysis = aiAnalysis;
         this.recoveryPolicy = recoveryPolicy;
         this.n8n = n8n;
+        this.maxRetries = properties.recovery().maxRetriesPerWindow();
         this.retryDelay = properties.recovery().retryDelay() == null ? Duration.ZERO : properties.recovery().retryDelay();
     }
 
@@ -82,6 +85,44 @@ public class WorkflowOrchestrator implements DisposableBean {
             return incident;
         }
         return notifyN8n(incident);
+    }
+
+    /** What the recovery rules say about retrying this incident now. Changes nothing. */
+    public RetryCheck checkRetry(long incidentId) {
+        Incident incident = incidents.get(incidentId);
+        long spent = incidents.retriesSpent(incident);
+        String blocked = switch (incident.getStatus()) {
+            case RECOVERED, RESOLVED -> "The incident is already closed (" + incident.getStatus() + ")";
+            case RECEIVED, ANALYZING -> "The incident is still being analysed";
+            case RETRY_REQUESTED -> "A retry was already requested and is waiting for n8n's result";
+            case ESCALATED, NOTIFY_FAILED -> incident.analysis() == null ? "The incident has no diagnosis yet" : null;
+        };
+        if (blocked != null) {
+            return new RetryCheck(incidentId, false, blocked, incident.getStatus(), spent, maxRetries);
+        }
+        RecoveryDecision decision = recoveryPolicy.decide(incident.analysis(), spent);
+        return new RetryCheck(incidentId, decision.action() == RecoveryAction.RETRY, decision.reason(),
+                incident.getStatus(), spent, maxRetries);
+    }
+
+    /**
+     * Asks n8n to retry an escalated incident, for a person or the AI investigation. The same recovery
+     * rules as the automatic path apply, checked here on the server: whoever asks cannot skip them.
+     *
+     * @throws RetryRefusedException if any rule fails
+     */
+    public synchronized Incident requestRetry(long incidentId, String requestedBy, String why) {
+        RetryCheck check = checkRetry(incidentId);
+        if (!check.allowed()) {
+            log.info("Incident {}: retry requested by {} refused: {}", incidentId, requestedBy, check.reason());
+            throw new RetryRefusedException(check);
+        }
+        String who = requestedBy == null || requestedBy.isBlank() ? "a person" : requestedBy.strip();
+        String reason = "Retry requested by " + who
+                + (why == null || why.isBlank() ? "" : " (" + why.strip() + ")") + ". Rules: " + check.reason();
+        incidents.applyDecision(incidentId, RecoveryDecision.retry(reason));
+        log.info("Incident {}: retry requested by {} allowed: {}", incidentId, who, check.reason());
+        return notifyN8n(incidents.get(incidentId));
     }
 
     @Override

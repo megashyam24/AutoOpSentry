@@ -9,6 +9,7 @@ import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,7 +21,9 @@ import org.springframework.web.bind.annotation.RestController;
 import com.autoopsentry.backend.domain.Incident;
 import com.autoopsentry.backend.model.IncidentStatus;
 import com.autoopsentry.backend.model.Severity;
+import com.autoopsentry.backend.model.RetryCheck;
 import com.autoopsentry.backend.service.IncidentService;
+import com.autoopsentry.backend.service.InvestigationService;
 import com.autoopsentry.backend.service.WorkflowOrchestrator;
 
 import jakarta.validation.Valid;
@@ -37,12 +40,19 @@ public class IncidentController {
     public record ResolveRequest(@Size(max = 4000) String note) {
     }
 
+    /** @param requestedBy who is asking, e.g. "AI investigation"; recorded in the decision reason */
+    public record RetryRequest(@Size(max = 100) String requestedBy, @Size(max = 500) String reason) {
+    }
+
     private final IncidentService incidents;
     private final WorkflowOrchestrator orchestrator;
+    private final InvestigationService investigations;
 
-    public IncidentController(IncidentService incidents, WorkflowOrchestrator orchestrator) {
+    public IncidentController(IncidentService incidents, WorkflowOrchestrator orchestrator,
+                              InvestigationService investigations) {
         this.incidents = incidents;
         this.orchestrator = orchestrator;
+        this.investigations = investigations;
     }
 
     @GetMapping
@@ -101,5 +111,27 @@ public class IncidentController {
     @PostMapping("/{id}/reprocess")
     public IncidentResponse reprocess(@PathVariable long id) {
         return IncidentResponse.from(orchestrator.process(id));
+    }
+
+    /** Dry run: would the recovery rules allow a retry now, and why. Changes nothing. */
+    @GetMapping("/{id}/retry-check")
+    public RetryCheck retryCheck(@PathVariable long id) {
+        return orchestrator.checkRetry(id);
+    }
+
+    /**
+     * Asks n8n to retry an escalated incident. The recovery rules are checked again here; if any fails
+     * the answer is 409 with the reason, and nothing is sent.
+     */
+    @PostMapping("/{id}/retry")
+    public IncidentResponse retry(@PathVariable long id, @Valid @RequestBody(required = false) RetryRequest body) {
+        return IncidentResponse.from(orchestrator.requestRetry(id,
+                body == null ? null : body.requestedBy(), body == null ? null : body.reason()));
+    }
+
+    /** Runs the AI investigation agent on this incident and returns its answer with every tool call. */
+    @PostMapping(value = "/{id}/investigate", produces = MediaType.APPLICATION_JSON_VALUE)
+    public String investigate(@PathVariable long id) {
+        return investigations.investigate(id);
     }
 }

@@ -236,7 +236,7 @@ def analyze_workflow_failure(workflow: str, execution_id: str, node: str, error:
     if not is_configured():
         raise AiNotConfigured("GEMINI_API_KEY is not set")
 
-    candidates = [m for m in models() if not _state.cooling_down(m)]
+    candidates = available_models()
     if not candidates:
         raise AiUnavailable("Every configured Gemini model is cooling down after quota or availability errors")
 
@@ -264,23 +264,38 @@ class _TryNextModel(RuntimeError):
     """This model can't serve the request right now; another one might."""
 
 
+def model_failure(model: str, e: Exception) -> Exception:
+    """Records why a Gemini call failed and returns what to raise: _TryNextModel when another model might
+    work (quota, overload, unknown model, timeout), AiUnavailable when none would. Shared with the agent."""
+    api_error = _find_api_error(e)
+    if api_error is None:
+        # Timeouts, connection errors, or a reply that doesn't match the schema
+        _state.failed(model, "request failed", _DEFAULT_COOLDOWN_SECONDS)
+        return _TryNextModel(f"Gemini request failed: {type(e).__name__}: {e}")
+    reason = _short_reason(api_error)
+    if api_error.status in _MOVE_ON_STATUSES or api_error.code in _MOVE_ON_CODES:
+        cooldown = _retry_after_seconds(api_error) or _COOLDOWN_SECONDS.get(api_error.status, _DEFAULT_COOLDOWN_SECONDS)
+        _state.failed(model, reason, cooldown)
+        return _TryNextModel(f"Gemini API error {api_error.status}: {api_error.message}")
+    _state.failed(model, reason, None)
+    return AiUnavailable(f"Gemini API error {api_error.status}: {api_error.message}")
+
+
+def available_models() -> list[str]:
+    """Configured models that are not cooling down, in order."""
+    return [m for m in models() if not _state.cooling_down(m)]
+
+
+def mark_succeeded(model: str) -> None:
+    _state.succeeded(model)
+
+
 def _analyze_with(model: str, inputs: dict) -> dict:
     chain = pipeline.chain_for(model, timeout_seconds(), _thinking_level_or_none(), FailureAnalysis)
     try:
         analysis = chain.invoke(inputs)
     except Exception as e:  # noqa: BLE001  Gemini, HTTP and parsing errors all arrive here
-        api_error = _find_api_error(e)
-        if api_error is None:
-            # Timeouts, connection errors, or a reply that doesn't match the schema
-            _state.failed(model, "request failed", _DEFAULT_COOLDOWN_SECONDS)
-            raise _TryNextModel(f"Gemini request failed: {type(e).__name__}: {e}") from e
-        reason = _short_reason(api_error)
-        if api_error.status in _MOVE_ON_STATUSES or api_error.code in _MOVE_ON_CODES:
-            cooldown = _retry_after_seconds(api_error) or _COOLDOWN_SECONDS.get(api_error.status, _DEFAULT_COOLDOWN_SECONDS)
-            _state.failed(model, reason, cooldown)
-            raise _TryNextModel(f"Gemini API error {api_error.status}: {api_error.message}") from e
-        _state.failed(model, reason, None)
-        raise AiUnavailable(f"Gemini API error {api_error.status}: {api_error.message}") from e
+        raise model_failure(model, e) from e
 
     if not isinstance(analysis, FailureAnalysis):
         _state.failed(model, "unusable response", None)

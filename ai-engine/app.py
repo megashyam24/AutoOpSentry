@@ -6,7 +6,7 @@ from flask import Flask, jsonify, request
 
 load_dotenv()
 
-from services import ai_service  # noqa: E402  (needs the environment loaded first)
+from services import agent, ai_service  # noqa: E402  (needs the environment loaded first)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -66,6 +66,29 @@ def analyze():
         "similarIncidents": analysis.pop("similarIncidents", []),
         "analysis": analysis,
     })
+
+
+@app.post("/investigate")
+def investigate():
+    """Runs the investigation agent on one incident; the backend calls this when a person asks."""
+    data = request.get_json(silent=True)
+    incident_id = data.get("incidentId") if isinstance(data, dict) else None
+    if isinstance(incident_id, bool) or not isinstance(incident_id, int) or incident_id <= 0:
+        return jsonify({"error": "incidentId must be a positive integer"}), 400
+
+    try:
+        result = agent.investigate(incident_id)
+    except ai_service.AiNotConfigured as e:
+        return jsonify({"error": "AI is not configured", "details": str(e)}), 503
+    except agent.AgentError as e:
+        return jsonify({"error": "Cannot investigate", "details": str(e)}), 404 if "not found" in str(e) else 502
+    except ai_service.AiUnavailable as e:
+        log.error("Investigation of incident %s failed: %s", incident_id, e)
+        return jsonify({"error": "AI investigation failed", "details": str(e)}), 502
+
+    log.info("Incident %s investigated with %s: %d tool calls, retry requested: %s", incident_id,
+             result["model"], result["toolCalls"], result["retryRequested"])
+    return jsonify(result)
 
 
 if __name__ == "__main__":

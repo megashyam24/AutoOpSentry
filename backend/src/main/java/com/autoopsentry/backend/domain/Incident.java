@@ -160,6 +160,11 @@ public class Incident {
         decisionReason = truncate(decision.reason(), 1024);
     }
 
+    public void applyDecision(RecoveryDecision decision) {
+        action = decision.action();
+        decisionReason = truncate(decision.reason(), 1024);
+    }
+
     public AiAnalysis analysis() {
         if (analysisSource == null) {
             return null;

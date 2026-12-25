@@ -208,3 +208,129 @@ the prompt says "None found." and the diagnosis goes ahead as before.
    instructions, and the output is constrained to a fixed schema. Most importantly the model can't
    act: whether to retry is decided by the backend's recovery rules, which ignore the model's
    wording.
+
+---
+
+## 3. AI agent: investigate an incident
+
+### What it does
+
+In the incident drawer, a person can click **Investigate with AI**. An agent (Gemini with tools)
+then decides for itself which tools to call to understand the incident, and writes a short report:
+*What happened, Evidence, What to do, Retry*. If the failure looks temporary, it may ask for a
+retry, and **Sentinel's normal retry rules decide** whether that happens. Every tool call it made is
+listed under the answer, with its arguments and result.
+
+| Tool | What it does | Changes anything? |
+|---|---|---|
+| `get_incident_details` | Reads one incident: error, diagnosis, decision, status, notes | No |
+| `search_incidents` | Lists recent incidents by workflow or status, e.g. "does this keep failing?" | No |
+| `find_similar_fixed_incidents` | Semantic search over fixed incidents (the RAG from feature 2) | No |
+| `check_retry_policy` | Asks the backend whether its rules would allow a retry now, and why | No |
+| `request_retry` | Asks the backend to retry; the backend checks the rules again and may refuse | Only if the rules allow |
+
+```
+dashboard ── POST /api/incidents/{id}/investigate ──► backend ── POST /investigate ──► AI engine
+                                                                                        │
+     ┌──────────────────────── agent loop (at most 6 tool calls, 40 s) ────────────────┘
+     │  Gemini (tools bound) → tool calls → run each against the backend API → results back to Gemini
+     │                                         │
+     │                     request_retry ──► POST /api/incidents/{id}/retry
+     │                                         └─ RecoveryPolicy again: transient? recoverable? not CRITICAL?
+     │                                            confidence ≥ 0.7? budget left? open and escalated?
+     │                                            no → 409 + reason, nothing sent    yes → RETRY to n8n
+     └► final answer + trace of every tool call ──► dashboard
+```
+
+Example from a live run (incident #49, a timeout, while the retry budget was used up): the agent read
+the incident, found three similar timeouts that a re-run fixed, called `check_retry_policy`, got
+"Retry budget used up: 3 automatic retries for this node in the last 1h", and did **not** ask for a
+retry. It told the owner to wait for the partner service, then re-run.
+
+Half an hour later the budget had freed up. The same investigation then called `check_retry_policy`
+("Transient timeout failure (confidence 0.95); retry 3 of 3 in this window"), then `request_retry`.
+The backend sent RETRY to n8n, n8n re-ran execution #269, and incident #49 closed as RECOVERED. Its
+decision reason reads "Retry requested by AI investigation (…). Rules: Transient timeout failure…".
+
+### Which files
+
+| File | Role |
+|---|---|
+| `ai-engine/services/agent.py` | The agent: instruction, the five tools, the tool-calling loop with limits, model fallback, the trace |
+| `ai-engine/services/ai_service.py` | `model_failure()`: one place that decides "try the next model" vs "give up", shared by diagnosis and agent |
+| `ai-engine/app.py` | `POST /investigate` |
+| `backend/.../service/WorkflowOrchestrator.java` | `checkRetry` (dry run of the rules) and `requestRetry` (rules again, then n8n) |
+| `backend/.../model/RetryCheck.java`, `service/RetryRefusedException.java`, `controller/ApiExceptionHandler.java` | The rules' answer; a refusal becomes 409 with the reason |
+| `backend/.../service/InvestigationService.java`, `controller/IncidentController.java` | `GET /{id}/retry-check`, `POST /{id}/retry`, `POST /{id}/investigate` (proxy to the engine) |
+| `frontend/dashboard.*` | The "AI investigation" panel: button, answer, retry outcome, list of steps |
+| `ai-engine/tests/test_agent.py` | 15 tests with a scripted fake model and fake backend |
+| `backend/.../RetryRequestTest.java` | 5 tests: refusals send nothing, an allowed retry is sent once and records who asked |
+
+### Why this design
+
+- **The rules are enforced where the action happens, not in the prompt.** The prompt tells the agent
+  to check the rules first, but nothing depends on it obeying. `POST /retry` runs the same
+  `RecoveryPolicy` as automatic retries, on the server, for every caller: the agent, a person, or
+  `curl`. A model that is wrong, confused or manipulated by text in an error message still cannot
+  retry an authentication failure or exceed the retry budget.
+- **Defence in depth in the tool too.** `request_retry` only accepts the incident under
+  investigation and only once per investigation, before the backend is even called. And the
+  backend refuses a second retry while one is pending, so n8n is never asked twice.
+- **A person starts it.** The agent runs only when someone clicks the button, never on its own for
+  every failure. That keeps cost and quota predictable and keeps a human in the loop.
+- **The diagnosis is not changed by the agent.** The rules apply to the stored diagnosis. So in
+  practice the agent can retry when the reason for escalating has gone away (the retry budget freed
+  up, or n8n couldn't be reached), but it can't argue its way past "this is an authentication error".
+- **Everything is visible.** The response includes every tool call (name, arguments, ok or failed,
+  a short result, time taken), and the backend writes "Retry requested by AI investigation (…)"
+  into the decision reason. An agent you can't audit is not something to trust with actions.
+- **Hard limits.** At most 6 tool calls (`AGENT_MAX_TOOL_CALLS`) and 40 seconds
+  (`AGENT_DEADLINE_SECONDS`). When a limit is hit the last turn is made with tools switched off
+  (`tool_choice="none"`), so the agent must answer from what it found instead of looping.
+- **Own loop instead of a prebuilt agent runner.** LangChain's `create_agent` would work, but it adds
+  LangGraph as a dependency and hides the loop. About 40 lines of loop make the step limit, the
+  trace and the one-retry rule explicit and easy to test with a scripted model. The pieces are still
+  LangChain's: `StructuredTool`, `bind_tools`, `ToolMessage`, the Gemini chat model.
+- **Same model fallback as the diagnosis.** If the first model hits its quota, the investigation
+  starts again on the next one. If the agent had already requested a retry, it does not start again
+  (that would repeat an action). Instead the next model is shown the steps already taken and writes
+  the conclusion without tools. This happened live: Gemini answered 503 right after the retry.
+- **Tools fail softly.** If a tool errors (backend down, unknown incident), the error goes back to the
+  model as the tool result and appears as a failed step, and the agent can carry on.
+
+### Interview questions
+
+1. **What makes something an "agent" rather than a chain?**
+   A chain runs fixed steps in a fixed order. An agent lets the model choose the next step: it
+   gets a set of tools, decides which to call with what arguments, sees the results, and repeats
+   until it decides to answer. Here the diagnosis (feature 1) is a chain; the investigation is an
+   agent, because which incidents to look at and whether to check or request a retry depends on what
+   it finds.
+
+2. **How does tool calling work with an LLM?**
+   Each tool is described to the model by a name, a description and a JSON schema for its arguments
+   (LangChain builds these from Python functions and their docstrings). The model replies with
+   either text or a structured request to call tools. Our code runs the tools, sends the results
+   back as tool messages linked to each call's id, and calls the model again. The model never runs
+   anything itself.
+
+3. **How do you stop an agent from doing something dangerous?**
+   Don't rely on the prompt. Give it only the tools it needs, make most of them read-only, and put
+   the real checks behind the action, on the server, so they apply whatever the model says. Here
+   the retry tool calls an endpoint that re-runs the recovery rules and refuses with a reason. Add
+   limits (tool calls, time, one action per run), keep a person in charge of starting it, and log
+   every call so it can be audited.
+
+4. **How do you test an agent when the LLM is not deterministic?**
+   Separate the loop from the model. Tests use a scripted fake model that "decides" a fixed sequence
+   of tool calls, including bad ones (retry a different incident, retry twice, ignore the rules,
+   loop forever), and a fake backend. Then we assert what actually happened: which calls reached the
+   backend, what the trace shows, that the limit stopped the loop. The real model is checked with
+   live runs on real incidents.
+
+5. **What would you change to run this in production at scale?**
+   Authentication on the backend endpoints, so only signed-in users can start investigations and
+   only the engine can call retry. Run investigations as background jobs with a status endpoint
+   instead of a 40-second HTTP request. Store each investigation and its trace in the database for
+   auditing. Add per-user rate limits for quota, and evaluate the agent's answers against a set of
+   past incidents whose correct fix is known.

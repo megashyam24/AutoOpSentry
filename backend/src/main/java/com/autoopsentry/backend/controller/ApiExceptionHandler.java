@@ -9,6 +9,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import com.autoopsentry.backend.service.EventPublishException;
 import com.autoopsentry.backend.service.IncidentNotFoundException;
+import com.autoopsentry.backend.service.InvestigationService.InvestigationUnavailableException;
+import com.autoopsentry.backend.service.RetryRefusedException;
 
 /** Maps domain errors to RFC 9457 problem responses. Validation errors are handled by Spring. */
 @RestControllerAdvice
@@ -24,6 +26,21 @@ public class ApiExceptionHandler {
     @ExceptionHandler(IllegalStateException.class)
     ProblemDetail conflict(IllegalStateException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /** The recovery rules said no: 409 with the reason, so the caller (often the AI agent) can explain it. */
+    @ExceptionHandler(RetryRefusedException.class)
+    ProblemDetail retryRefused(RetryRefusedException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("allowed", false);
+        problem.setProperty("reason", e.check().reason());
+        problem.setProperty("status", e.check().status());
+        return problem;
+    }
+
+    @ExceptionHandler(InvestigationUnavailableException.class)
+    ProblemDetail investigationUnavailable(InvestigationUnavailableException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
     }
 
     @ExceptionHandler(EventPublishException.class)

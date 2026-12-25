@@ -127,6 +127,15 @@ public class IncidentService {
         return incident;
     }
 
+    /** Replaces the recovery decision, keeping the diagnosis. */
+    @Transactional
+    public Incident applyDecision(long id, RecoveryDecision decision) {
+        Incident incident = get(id);
+        requireOpen(incident);
+        incident.applyDecision(decision);
+        return incident;
+    }
+
     @Transactional
     public Incident markNotified(long id) {
         Incident incident = get(id);
